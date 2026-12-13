@@ -17,6 +17,9 @@ const DEFAULT_LINES = {
   idle: ["Güzel gün!", "Harika araç!", "Selam!"],
   honkFemale: ["Korna çalma!", "Sakin ol!"],
   honkMale: ["Ne var?", "Sakin ol!"],
+  // biri ezilince/vurulunca çevredekiler (Crowd.scare)
+  screamFemale: ["İmdat!", "Ambulans çağırın!"],
+  screamMale: ["Ambulans çağırın!", "Kaçma!"],
 };
 const rnd = (a) => a[Math.floor(Math.random() * a.length)];
 
@@ -132,7 +135,7 @@ export class Crowd {
         female, diva: female && Math.random() < 0.45, skirt: female && Math.random() < 0.6,
         path, per, s: Math.random() * per, dir: Math.random() < 0.5 ? 1 : -1,
         v: 1.0 + Math.random() * 0.6, phase: Math.random() * 6, h: 0.92 + Math.random() * 0.14 - (female ? 0.05 : 0),
-        x: 0, y: CURB, z: 0, yaw: 0, cool: Math.random() * 5,
+        x: 0, y: CURB, z: 0, yaw: 0, cool: Math.random() * 5, down: false, panic: 0,
         skin: new THREE.Color(rnd(SKIN)), hair: new THREE.Color(rnd(HAIR)),
         shirt: new THREE.Color(rnd(SHIRT)), pants: new THREE.Color(rnd(PANTS)),
       });
@@ -160,6 +163,58 @@ export class Crowd {
     p.yaw = Math.atan2(-dx * p.dir, -dz * p.dir);
   }
 
+  /** (x, z) çevresinde r içindeki ayaktaki ilk yaya (çarpma/ezme testi) */
+  hitTest(x, z, r) {
+    for (const p of this.peds) {
+      if (p.down) continue;
+      if (Math.abs(p.x - x) < r && Math.abs(p.z - z) < r && Math.hypot(p.x - x, p.z - z) < r) return p;
+    }
+    return null;
+  }
+
+  /** Yaya kalabalıktan çıkar (yerine oyun bir `Body` ragdoll'u çizer) */
+  knockDown(p) {
+    p.down = true;
+  }
+
+  /** Yaya, (ax, az)'den en az 120 m uzaktaki bir kaldırımda yeniden yürür */
+  revive(p, ax, az) {
+    for (let k = 0; k < 20; k++) {
+      const path = this.paths[Math.floor(Math.random() * this.paths.length)];
+      const cx = (path[0] + path[2]) / 2, cz = (path[1] + path[3]) / 2;
+      if (k < 19 && Math.hypot(cx - ax, cz - az) < 120) continue;
+      p.path = path;
+      p.per = 2 * (path[2] - path[0] + path[3] - path[1]);
+      p.s = Math.random() * p.per;
+      break;
+    }
+    p.down = false;
+    p.panic = 0;
+  }
+
+  /** Olay yerinin r çevresindekiler çığlık atıp ters yöne koşar */
+  scare(x, z, r = 25) {
+    let said = 0;
+    for (const p of this.peds) {
+      if (p.down) continue;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d > r) continue;
+      p.panic = 6 + Math.random() * 3;
+      const ahead = { ...p };
+      ahead.s += 1;
+      this.#pos(ahead);
+      if (Math.hypot(ahead.x - x, ahead.z - z) < d) p.dir *= -1;
+      const L = p.female ? this.lines.screamFemale : this.lines.screamMale;
+      if (said < 2 && d < 18 && L?.length) {
+        said++;
+        const t = rnd(L);
+        this.bubbles.say(t, p, 2.05 * p.h, "#e0302a", 2.4);
+        if (!(this.voice && speak(t, { female: p.female, d }))) this.sfx?.chatter(d, p.female);
+        p.cool = 8;
+      }
+    }
+  }
+
   /** bike: {x, z, speed}; honk: bu karede korna çalındı mı */
   update(dt, bike, honk = false) {
     const cam = this.camera;
@@ -173,13 +228,16 @@ export class Crowd {
       im.setColorAt(idx, color);
     };
     for (const p of this.peds) {
-      p.s += p.v * p.dir * dt;
-      p.phase += p.v * dt * 4.4;
+      if (p.down) continue;
+      const run = p.panic > 0 ? 3.4 : 1;
+      p.panic -= dt;
+      p.s += p.v * run * p.dir * dt;
+      p.phase += p.v * run * dt * 4.4;
       p.cool -= dt;
       this.#pos(p);
       const db = bike ? Math.hypot(p.x - bike.x, p.z - bike.z) : 1e9;
       // tepki / konuşma balonu
-      if (bike && p.cool <= 0) {
+      if (bike && p.cool <= 0 && p.panic <= 0) {
         const L = this.lines;
         const talk = (t, accent, dur = 2.6) => {
           this.bubbles.say(t, p, 2.05 * p.h, accent, dur);

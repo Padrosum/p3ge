@@ -51,6 +51,54 @@ def test_desktop(base):
         assert res2["vehicle"] == "atv"
         assert res2["maxKmh"] >= 40, f"atv hızlanmadı: {res2}"
 
+        # Çarpışma mankeni: ragdoll + kan (otopilot pistte mankene çarpar)
+        hit = b.eval("""(() => {
+          const P = window.p3ge;
+          P.spawnDummy(12);
+          for (let i = 0; i < 40 && !P.dummies.at(-1).hit; i++) P.simulate(0.1);
+          P.simulate(3);
+          const d = P.dummies.at(-1);
+          return { hit: d.hit, ragdoll: d.body.ragdoll, drops: P.blood.drops.items.length,
+                   splats: P.blood.splats.items.length, pools: P.blood.pools.items.length,
+                   head: +d.body.joint(0).y.toFixed(2) };
+        })()""")
+        print("manken:", hit)
+        assert hit["hit"] and hit["ragdoll"], f"mankene çarpılmadı: {hit}"
+        assert hit["splats"] > 0 and hit["pools"] > 0, f"kan yok: {hit}"
+
+        # Radyo: üç istasyon, sonra kapanır
+        names = b.eval("""(() => { const P = window.p3ge; const n = [];
+          for (let i = 0; i < 4; i++) n.push(P.cycleRadio());
+          return n; })()""")
+        print("radyo:", names)
+        assert names == ["Rock FM", "Soft FM", "Gece FM", None], names
+
+        # Ara sahne oynatıcısı: kameralı, animasyonlu sahte GLB
+        cut = b.eval("""(async () => {
+          const THREE = await import("three");
+          const { Cutscene } = await import("p3ge");
+          const P = window.p3ge, app = P.app;
+          const root = new THREE.Group();
+          const cam = new THREE.PerspectiveCamera(30);
+          cam.name = "CutCam";
+          root.add(cam);
+          const clip = new THREE.AnimationClip("Kam", 2, [
+            new THREE.VectorKeyframeTrack("CutCam.position", [0, 2], [0, 2, 10, 0, 2, 4])]);
+          const lines = [];
+          let ended = false;
+          const c = new Cutscene({ scene: app.scene, camera: app.camera,
+            load: async () => ({ scene: root, animations: [clip] }) });
+          const fov0 = app.camera.fov;
+          await c.play({ url: "x", lines: [[0, "A", "bir"], [1, "B", "iki"]],
+            place: (r) => r.position.set(5, 0, 0), onLine: (w, t) => lines.push(t), onEnd: () => { ended = true; } });
+          const during = { fov: app.camera.fov, z: +app.camera.position.z.toFixed(2) };
+          for (let i = 0; i < 40; i++) c.update(0.1);
+          return { during, lines, ended, active: c.active, fovBack: app.camera.fov === fov0 };
+        })()""")
+        print("ara sahne:", cut)
+        assert cut["during"]["fov"] == 30 and cut["lines"] == ["bir", "iki"], cut
+        assert cut["ended"] and not cut["active"] and cut["fovBack"], cut
+
         # Serbest kamera ve vitrin kipi
         b.eval("window.p3ge.setCamMode('orbit'); window.p3ge.simulate(1)")
         mode = b.eval("window.p3ge.cam.mode")

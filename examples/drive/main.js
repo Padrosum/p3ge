@@ -1,11 +1,12 @@
 // P3GE sürüş örneği: prosedürel oval pist + çimen + 2 Blender aracı
 // (Chopper ve ATV 450), takip/serbest/vitrin kamerası, WebAudio motor sesi,
-// parçacık efektleri, otopilot, küçük harita ve mobil dokunmatik kontroller.
+// parçacık efektleri, otopilot, küçük harita, mobil dokunmatik kontroller,
+// sentez radyo ve ragdoll'lu çarpışma mankenleri (kanlı).
 import * as THREE from "three";
 import {
   createApp, ChaseCamera, Input, mountTouchControls,
   Vehicle, EngineSound, Autopilot, World, Track,
-  Fx, Grass, detailWorld, Sfx, Minimap,
+  Fx, Grass, detailWorld, Sfx, Minimap, Radio, Body, BodyJoint, Blood,
 } from "p3ge";
 
 const $ = (id) => document.getElementById(id);
@@ -173,6 +174,55 @@ const cam = new ChaseCamera(app.camera, app.canvas, {
   clampRay: (ax, az, bx, bz, y) => world.clampCamera(ax, az, bx, bz, y),
 });
 
+const radio = new Radio(engine);
+const blood = app.params.has("nogore") ? null : new Blood(app.scene, (x, z) => world.groundAt(x, z), { mobile: app.mobile });
+
+// Çarpışma mankenleri: ayakta durur, araç çarpınca ragdoll olur ve kanar
+const dummies = [];
+function spawnDummy(ahead = 14) {
+  if (!vehicle) return null;
+  const p = vehicle.object.position;
+  const fx_ = -Math.sin(vehicle.yaw), fz = -Math.cos(vehicle.yaw);
+  const x = p.x + fx_ * ahead, z = p.z + fz * ahead;
+  const body = new Body(app.scene, { shirt: "#f0b020", pants: "#2a2a30" }, { shadows: !app.mobile });
+  body.pose({ amp: 0 });
+  body.place(x, world.groundAt(x, z), z, vehicle.yaw + Math.PI);
+  body.render();
+  const d = { body, x, z, hit: false };
+  dummies.push(d);
+  if (dummies.length > 6) {
+    const old = dummies.shift();
+    blood?.forget(old.body);
+    old.body.dispose(app.scene);
+  }
+  return d;
+}
+function updateDummies(dt) {
+  const p = vehicle.object.position;
+  for (const d of dummies) {
+    if (!d.hit && vehicle.speed > 3 && Math.hypot(d.x - p.x, d.z - p.z) < 1.3) {
+      d.hit = true;
+      const vx = -Math.sin(vehicle.yaw) * vehicle.speed, vz = -Math.cos(vehicle.yaw) * vehicle.speed;
+      d.body.toRagdoll({ x: vx * 0.8, y: 2.5 + vehicle.speed * 0.12, z: vz * 0.8 });
+      const n = Math.hypot(vx, vz) || 1;
+      const dir = { x: vx / n, y: 0.35, z: vz / n };
+      d.body.impulse(BodyJoint.pelvis, dir, vehicle.speed * 0.35);
+      if (blood) {
+        const pel = d.body.joint(BodyJoint.pelvis);
+        blood.burst(pel.x, pel.y + 0.2, pel.z, dir, Math.round(12 + vehicle.speed * 1.4), 0.6 + vehicle.speed / 20);
+        blood.pool(d.body);
+      }
+      sfx.carCrash(0.25 + Math.min(0.5, vehicle.speed / 40));
+      cam.kick(0.5);
+    }
+    if (d.hit) {
+      d.body.step(dt, world);
+      d.body.render();
+    }
+  }
+  blood?.update(dt);
+}
+
 input.firstGesture = () => {
   engine.start();
   if (vehicle) engine.setEngine(vehicle.phys.engine);
@@ -228,7 +278,18 @@ addEventListener("keydown", (e) => {
   if (e.code === "KeyC") { cam.mode = cam.mode === "chase" ? "orbit" : "chase"; syncButtons(); }
   if (e.code === "KeyP") { auto = !auto; syncButtons(); }
   if (e.code === "KeyR") resetVehicle();
+  if (e.code === "KeyB") spawnDummy();
+  if (e.code === "KeyQ") cycleRadio();
 });
+function cycleRadio() {
+  engine.start();
+  const s = radio.cycle();
+  $("btn-radio").textContent = s ? s.name : "Radyo";
+  $("btn-radio").classList.toggle("on", !!s);
+  return s?.name ?? null;
+}
+$("btn-dummy").addEventListener("click", () => spawnDummy());
+$("btn-radio").addEventListener("click", cycleRadio);
 
 // İlk yükleme
 await switchVehicle(currentId);
@@ -259,6 +320,8 @@ function step(dt, t = 0) {
   vehicle.rough = surf === "grass" ? 0.65 : 0;
   p.y = world.groundAt(p.x, p.z) + 0.02;
 
+  updateDummies(dt);
+  radio.setLevel(1);
   fx?.update(dt, vehicle, input, surf, true);
   fx?.setViewport(app.view.h, app.renderer.getPixelRatio());
   fx?.draw(dt, vehicle.speed * 3.6, true);
@@ -286,6 +349,7 @@ app.start(step, {
 window.p3ge = {
   app, world, track, cam, input, fx, grass, texReady,
   get vehicle() { return vehicle; },
+  radio, blood, dummies, spawnDummy, cycleRadio,
   switchVehicle,
   resetVehicle,
   setAuto(v) { auto = !!v; syncButtons(); },
