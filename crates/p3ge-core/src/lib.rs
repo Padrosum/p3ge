@@ -185,10 +185,17 @@ pub struct RuntimeStatus {
     pub fixed_steps: u64,
     pub frame_count: u64,
     pub draw_calls: u32,
+    pub culled_draws: u32,
     pub triangles: u32,
     pub wasm_memory_bytes: u64,
     pub paused: bool,
     pub uptime_sec: f64,
+    pub camera_mode: String,
+    pub asset_name: String,
+    pub asset_valid: bool,
+    pub node_count: u32,
+    pub clip_count: u32,
+    pub bone_count: u32,
 }
 
 impl Default for RuntimeStatus {
@@ -210,10 +217,17 @@ impl Default for RuntimeStatus {
             fixed_steps: 0,
             frame_count: 0,
             draw_calls: 0,
+            culled_draws: 0,
             triangles: 0,
             wasm_memory_bytes: 0,
             paused: false,
             uptime_sec: 0.0,
+            camera_mode: String::from("orbit"),
+            asset_name: String::from("none"),
+            asset_valid: false,
+            node_count: 0,
+            clip_count: 0,
+            bone_count: 0,
         }
     }
 }

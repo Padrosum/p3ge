@@ -1,228 +1,301 @@
-//! Procedural 3D showcase scene geometry for Milestone 1 verification.
-//!
-//! Builds a right-handed Y-up (`+X` right, `+Y` up, `-Z` forward) test pad containing:
-//! - A 120m x 120m asphalt/grid ground plane (`mode = 2.0`),
-//! - Four perimeter track pylons and RGB world-axis indicators (`mode = 0.0`),
-//! - A stylized rotating motorcycle/chassis centerpiece (`mode = 1.0`) referencing P3GE's identity.
+//! Procedural showcase environment geometry and GLB mesh packing for `p3ge-renderer`.
 
 use bytemuck::{Pod, Zeroable};
 use core::f32::consts::TAU;
+use p3ge_assets::{LoadedGlb, MaterialAsset};
 use p3ge_math::Vec3;
+use p3ge_scene::BoundingBox;
 
-/// Interleaved GPU vertex shared identically by WebGPU (WGSL) and WebGL2 (GLSL).
+/// Lean 32-byte interleaved GPU vertex used across both WebGPU (WGSL) and WebGL2 (GLSL).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-pub struct Vertex {
+pub struct MeshVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
-    pub color: [f32; 3],
-    /// `[roughness, metallic, mode]` where `mode`: `0.0` = static, `1.0` = hero, `2.0` = ground.
-    pub mat_flags: [f32; 3],
+    pub uv: [f32; 2],
 }
 
-/// CPU-side indexed mesh ready for GPU upload.
+/// One indexed sub-mesh inside a packed GPU buffer.
 #[derive(Debug, Clone)]
-pub struct SceneMesh {
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u32>,
+pub struct PackedPrimitive {
+    pub index_offset: u32,
+    pub index_count: u32,
+    pub material: MaterialAsset,
+    pub local_bounds: BoundingBox,
+    /// `0.0` = standard PBR mesh, `2.0` = procedural asphalt/grid ground pad.
+    pub shader_mode: f32,
+    pub cull_frustum: bool,
 }
 
-impl SceneMesh {
-    pub fn triangle_count(&self) -> u32 {
+/// Packed vertex/index buffer plus primitive slices for either environment or GLB meshes.
+#[derive(Debug, Clone)]
+pub struct PackedBuffer {
+    pub vertices: Vec<MeshVertex>,
+    pub indices: Vec<u32>,
+    /// Per-mesh list of primitives (indexed by glTF mesh index for GLBs, or `[0]` for environment).
+    pub meshes: Vec<Vec<PackedPrimitive>>,
+}
+
+impl PackedBuffer {
+    pub fn total_triangles(&self) -> u32 {
         (self.indices.len() / 3) as u32
     }
 }
 
-/// Builds the complete Milestone 1 3D verification scene.
-pub fn build_milestone_scene() -> SceneMesh {
-    let mut b = MeshBuilder::default();
+/// Packs all meshes & primitives of a [`LoadedGlb`] into a single contiguous GPU buffer.
+pub fn pack_glb_meshes(asset: &LoadedGlb) -> PackedBuffer {
+    let mut vertices = Vec::with_capacity(asset.total_vertices());
+    let mut indices = Vec::with_capacity(asset.total_triangles() * 3);
+    let mut meshes = Vec::with_capacity(asset.meshes.len());
 
-    // 1. Ground test pad (mode = 2.0 enables procedural asphalt + lane/grid shader)
-    b.add_quad(
-        Vec3::new(-60.0, 0.0, -60.0),
-        Vec3::new(-60.0, 0.0, 60.0),
-        Vec3::new(60.0, 0.0, 60.0),
-        Vec3::new(60.0, 0.0, -60.0),
-        Vec3::Y,
-        [0.14, 0.15, 0.17],
-        [0.85, 0.0, 2.0],
-    );
+    for mesh in &asset.meshes {
+        let mut prims = Vec::with_capacity(mesh.primitives.len());
+        for prim in &mesh.primitives {
+            let base_vert = vertices.len() as u32;
+            let index_offset = indices.len() as u32;
 
-    // 2. Elevated circular turntable plinth (static, mode = 0.0)
-    b.add_cylinder_y(
-        Vec3::new(0.0, 0.06, 0.0),
-        2.35,
-        0.12,
-        40,
-        [0.19, 0.21, 0.24],
-        [0.52, 0.25, 0.0],
-    );
-    b.add_cylinder_y(
-        Vec3::new(0.0, 0.135, 0.0),
-        2.15,
-        0.03,
-        40,
-        [0.85, 0.56, 0.12],
-        [0.32, 0.65, 0.0],
-    );
+            for i in 0..prim.positions.len() {
+                vertices.push(MeshVertex {
+                    position: prim.positions[i],
+                    normal: prim.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
+                    uv: prim.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+                });
+            }
+            for &idx in &prim.indices {
+                indices.push(base_vert + idx);
+            }
 
-    // 3. Four industrial track pylons framing the test pad
-    let pylon_coords = [
-        (-5.2, -5.2),
-        (5.2, -5.2),
-        (-5.2, 5.2),
-        (5.2, 5.2),
-    ];
-    for (px, pz) in pylon_coords {
-        // Concrete base
-        b.add_box(
-            Vec3::new(px, 0.28, pz),
-            Vec3::new(0.62, 0.56, 0.62),
-            [0.34, 0.35, 0.37],
-            [0.88, 0.0, 0.0],
-        );
-        // Steel post
-        b.add_box(
-            Vec3::new(px, 1.35, pz),
-            Vec3::new(0.20, 1.65, 0.20),
-            [0.18, 0.20, 0.23],
-            [0.40, 0.72, 0.0],
-        );
-        // Amber beacon cap
-        b.add_box(
-            Vec3::new(px, 2.26, pz),
-            Vec3::new(0.28, 0.18, 0.28),
-            [0.95, 0.58, 0.14],
-            [0.25, 0.15, 0.0],
-        );
+            let mat = prim
+                .material_index
+                .and_then(|mi| asset.materials.get(mi))
+                .cloned()
+                .unwrap_or_default();
+
+            prims.push(PackedPrimitive {
+                index_offset,
+                index_count: prim.indices.len() as u32,
+                material: mat,
+                local_bounds: BoundingBox::new(prim.bounds_min, prim.bounds_max),
+                shader_mode: 0.0,
+                cull_frustum: true,
+            });
+        }
+        meshes.push(prims);
     }
 
-    // 4. Right-handed Y-up coordinate triad near front-left corner of pad
-    let triad = Vec3::new(-3.2, 0.12, 3.2);
-    b.add_box(triad + Vec3::new(0.55, 0.0, 0.0), Vec3::new(1.1, 0.06, 0.06), [0.88, 0.22, 0.18], [0.35, 0.1, 0.0]); // +X red
-    b.add_box(triad + Vec3::new(0.0, 0.55, 0.0), Vec3::new(0.06, 1.1, 0.06), [0.24, 0.78, 0.34], [0.35, 0.1, 0.0]); // +Y green
-    b.add_box(triad + Vec3::new(0.0, 0.0, -0.55), Vec3::new(0.06, 0.06, 1.1), [0.20, 0.52, 0.92], [0.35, 0.1, 0.0]); // -Z blue (forward)
+    PackedBuffer {
+        vertices,
+        indices,
+        meshes,
+    }
+}
 
-    // 5. Rotating stylized P3GE motorcycle chassis silhouette (hero, mode = 1.0)
-    // Faces -Z (P3GE forward), wheelbase ~1.62m, sitting on plinth top (y = 0.15)
-    let y0 = 0.15;
-    let tire_col = [0.07, 0.075, 0.085];
-    let rim_col = [0.76, 0.78, 0.82];
-    let frame_col = [0.16, 0.17, 0.20];
-    let paint_col = [0.84, 0.17, 0.12]; // Turkish street crimson
-    let chrome_col = [0.86, 0.88, 0.90];
-    let seat_col = [0.11, 0.10, 0.10];
+/// Builds the static test-pad environment (asphalt road pad, turntable plinth, 4 pylons, RGB triad).
+pub fn build_environment_buffer() -> PackedBuffer {
+    let mut b = EnvBuilder::default();
 
-    // Rear & front wheels (cylinders along X axis)
-    b.add_cylinder_x(Vec3::new(0.0, y0 + 0.34, 0.82), 0.34, 0.22, 24, tire_col, [0.82, 0.04, 1.0]);
-    b.add_cylinder_x(Vec3::new(0.0, y0 + 0.34, 0.82), 0.21, 0.24, 20, rim_col, [0.22, 0.88, 1.0]);
-    b.add_cylinder_x(Vec3::new(0.0, y0 + 0.33, -0.82), 0.33, 0.16, 24, tire_col, [0.82, 0.04, 1.0]);
-    b.add_cylinder_x(Vec3::new(0.0, y0 + 0.33, -0.82), 0.20, 0.18, 20, rim_col, [0.22, 0.88, 1.0]);
+    // 1. Ground pad (mode = 2.0 enables procedural asphalt + lane/grid shader)
+    b.begin_prim(
+        MaterialAsset {
+            name: String::from("Asphalt_Pad"),
+            base_color: [0.13, 0.14, 0.16, 1.0],
+            metallic: 0.0,
+            roughness: 0.85,
+            ..Default::default()
+        },
+        2.0,
+        false,
+    );
+    b.add_quad(
+        Vec3::new(-75.0, 0.0, -75.0),
+        Vec3::new(-75.0, 0.0, 75.0),
+        Vec3::new(75.0, 0.0, 75.0),
+        Vec3::new(75.0, 0.0, -75.0),
+        Vec3::Y,
+    );
+    b.end_prim();
 
-    // Lower engine block & swingarm
-    b.add_box(Vec3::new(0.0, y0 + 0.44, 0.06), Vec3::new(0.38, 0.36, 0.76), frame_col, [0.42, 0.65, 1.0]);
-    b.add_box(Vec3::new(0.0, y0 + 0.36, 0.48), Vec3::new(0.28, 0.11, 0.72), frame_col, [0.38, 0.75, 1.0]);
+    // 2. Elevated circular turntable plinth (top surface at y = 0.14)
+    b.begin_prim(
+        MaterialAsset {
+            name: String::from("Plinth_Concrete"),
+            base_color: [0.16, 0.18, 0.21, 1.0],
+            metallic: 0.25,
+            roughness: 0.55,
+            ..Default::default()
+        },
+        0.0,
+        true,
+    );
+    b.add_cylinder_y(Vec3::new(0.0, 0.06, 0.0), 2.35, 0.12, 48);
+    b.end_prim();
 
-    // Dual chrome exhaust pipes
-    b.add_box(Vec3::new(0.24, y0 + 0.30, 0.44), Vec3::new(0.09, 0.09, 0.92), chrome_col, [0.14, 0.95, 1.0]);
-    b.add_box(Vec3::new(-0.24, y0 + 0.30, 0.44), Vec3::new(0.09, 0.09, 0.92), chrome_col, [0.14, 0.95, 1.0]);
+    b.begin_prim(
+        MaterialAsset {
+            name: String::from("Plinth_Brass"),
+            base_color: [0.76, 0.50, 0.12, 1.0],
+            metallic: 0.72,
+            roughness: 0.30,
+            clearcoat: 0.25,
+            ..Default::default()
+        },
+        0.0,
+        true,
+    );
+    b.add_cylinder_y(Vec3::new(0.0, 0.13, 0.0), 2.18, 0.02, 48);
+    b.end_prim();
 
-    // Sculpted fuel tank & upper fairing
-    b.add_box(Vec3::new(0.0, y0 + 0.82, -0.22), Vec3::new(0.42, 0.28, 0.64), paint_col, [0.20, 0.35, 1.0]);
-    b.add_box(Vec3::new(0.0, y0 + 0.86, -0.64), Vec3::new(0.36, 0.34, 0.34), paint_col, [0.18, 0.38, 1.0]);
-    // Windshield visor
-    b.add_box(Vec3::new(0.0, y0 + 1.08, -0.68), Vec3::new(0.30, 0.22, 0.06), [0.10, 0.16, 0.22], [0.10, 0.85, 1.0]);
+    // 3. Four perimeter pylons (each separate primitive so frustum culling exercises cleanly)
+    for (i, (px, pz)) in [(-5.4, -5.4), (5.4, -5.4), (-5.4, 5.4), (5.4, 5.4)]
+        .into_iter()
+        .enumerate()
+    {
+        b.begin_prim(
+            MaterialAsset {
+                name: format!("Pylon_Base_{i}"),
+                base_color: [0.30, 0.31, 0.33, 1.0],
+                metallic: 0.05,
+                roughness: 0.85,
+                ..Default::default()
+            },
+            0.0,
+            true,
+        );
+        b.add_box(Vec3::new(px, 0.28, pz), Vec3::new(0.60, 0.56, 0.60));
+        b.end_prim();
 
-    // Seat & tail cowl
-    b.add_box(Vec3::new(0.0, y0 + 0.74, 0.36), Vec3::new(0.32, 0.14, 0.62), seat_col, [0.76, 0.02, 1.0]);
-    b.add_box(Vec3::new(0.0, y0 + 0.82, 0.76), Vec3::new(0.28, 0.16, 0.34), paint_col, [0.22, 0.35, 1.0]);
+        b.begin_prim(
+            MaterialAsset {
+                name: format!("Pylon_Post_{i}"),
+                base_color: [0.16, 0.18, 0.21, 1.0],
+                metallic: 0.75,
+                roughness: 0.38,
+                ..Default::default()
+            },
+            0.0,
+            true,
+        );
+        b.add_box(Vec3::new(px, 1.35, pz), Vec3::new(0.18, 1.65, 0.18));
+        b.end_prim();
 
-    // Front fork legs & handlebar
-    b.add_box(Vec3::new(0.13, y0 + 0.66, -0.74), Vec3::new(0.06, 0.74, 0.07), chrome_col, [0.16, 0.92, 1.0]);
-    b.add_box(Vec3::new(-0.13, y0 + 0.66, -0.74), Vec3::new(0.06, 0.74, 0.07), chrome_col, [0.16, 0.92, 1.0]);
-    b.add_box(Vec3::new(0.0, y0 + 1.00, -0.58), Vec3::new(0.76, 0.05, 0.05), chrome_col, [0.18, 0.90, 1.0]);
+        b.begin_prim(
+            MaterialAsset {
+                name: format!("Pylon_Beacon_{i}"),
+                base_color: [0.95, 0.56, 0.12, 1.0],
+                metallic: 0.1,
+                roughness: 0.22,
+                emissive: [0.85, 0.42, 0.06],
+                ..Default::default()
+            },
+            0.0,
+            true,
+        );
+        b.add_box(Vec3::new(px, 2.26, pz), Vec3::new(0.26, 0.16, 0.26));
+        b.end_prim();
+    }
 
-    // Headlight (warm white) & Taillight (crimson)
-    b.add_box(Vec3::new(0.0, y0 + 0.88, -0.83), Vec3::new(0.22, 0.14, 0.06), [1.0, 0.95, 0.80], [0.12, 0.05, 1.0]);
-    b.add_box(Vec3::new(0.0, y0 + 0.83, 0.95), Vec3::new(0.20, 0.09, 0.05), [1.0, 0.16, 0.10], [0.18, 0.05, 1.0]);
+    // 4. Right-handed Y-up coordinate triad (+X red, +Y green, -Z blue forward)
+    let triad = Vec3::new(-3.2, 0.10, 3.2);
+    for (name, offset, size, col) in [
+        ("Axis_X", Vec3::new(0.55, 0.0, 0.0), Vec3::new(1.1, 0.06, 0.06), [0.88, 0.18, 0.15, 1.0]),
+        ("Axis_Y", Vec3::new(0.0, 0.55, 0.0), Vec3::new(0.06, 1.1, 0.06), [0.18, 0.78, 0.28, 1.0]),
+        ("Axis_NegZ", Vec3::new(0.0, 0.0, -0.55), Vec3::new(0.06, 0.06, 1.1), [0.16, 0.48, 0.92, 1.0]),
+    ] {
+        b.begin_prim(
+            MaterialAsset {
+                name: String::from(name),
+                base_color: col,
+                metallic: 0.15,
+                roughness: 0.35,
+                ..Default::default()
+            },
+            0.0,
+            true,
+        );
+        b.add_box(triad + offset, size);
+        b.end_prim();
+    }
 
-    SceneMesh {
+    PackedBuffer {
         vertices: b.vertices,
         indices: b.indices,
+        meshes: vec![b.prims],
     }
 }
 
 #[derive(Default)]
-struct MeshBuilder {
-    vertices: Vec<Vertex>,
+struct EnvBuilder {
+    vertices: Vec<MeshVertex>,
     indices: Vec<u32>,
+    prims: Vec<PackedPrimitive>,
+    cur_start_idx: u32,
+    cur_mat: MaterialAsset,
+    cur_mode: f32,
+    cur_cull: bool,
+    cur_bounds: BoundingBox,
 }
 
-impl MeshBuilder {
-    fn push_vert(&mut self, p: Vec3, n: Vec3, color: [f32; 3], mat_flags: [f32; 3]) -> u32 {
+impl EnvBuilder {
+    fn begin_prim(&mut self, material: MaterialAsset, shader_mode: f32, cull_frustum: bool) {
+        self.cur_start_idx = self.indices.len() as u32;
+        self.cur_mat = material;
+        self.cur_mode = shader_mode;
+        self.cur_cull = cull_frustum;
+        self.cur_bounds = BoundingBox::EMPTY;
+    }
+
+    fn end_prim(&mut self) {
+        let count = (self.indices.len() as u32).saturating_sub(self.cur_start_idx);
+        if count > 0 {
+            self.prims.push(PackedPrimitive {
+                index_offset: self.cur_start_idx,
+                index_count: count,
+                material: core::mem::take(&mut self.cur_mat),
+                local_bounds: self.cur_bounds,
+                shader_mode: self.cur_mode,
+                cull_frustum: self.cur_cull,
+            });
+        }
+    }
+
+    fn push_vert(&mut self, p: Vec3, n: Vec3) -> u32 {
+        self.cur_bounds.min = self.cur_bounds.min.min(p);
+        self.cur_bounds.max = self.cur_bounds.max.max(p);
         let idx = self.vertices.len() as u32;
-        self.vertices.push(Vertex {
+        self.vertices.push(MeshVertex {
             position: p.to_array(),
             normal: n.normalize_or_zero().to_array(),
-            color,
-            mat_flags,
+            uv: [0.0, 0.0],
         });
         idx
     }
 
-    /// Adds a counter-clockwise quad (viewed from `+normal` side).
-    fn add_quad(
-        &mut self,
-        p0: Vec3,
-        p1: Vec3,
-        p2: Vec3,
-        p3: Vec3,
-        n: Vec3,
-        color: [f32; 3],
-        mat_flags: [f32; 3],
-    ) {
-        let i0 = self.push_vert(p0, n, color, mat_flags);
-        let i1 = self.push_vert(p1, n, color, mat_flags);
-        let i2 = self.push_vert(p2, n, color, mat_flags);
-        let i3 = self.push_vert(p3, n, color, mat_flags);
+    fn add_quad(&mut self, p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, n: Vec3) {
+        let i0 = self.push_vert(p0, n);
+        let i1 = self.push_vert(p1, n);
+        let i2 = self.push_vert(p2, n);
+        let i3 = self.push_vert(p3, n);
         self.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
     }
 
-    fn add_box(&mut self, center: Vec3, size: Vec3, color: [f32; 3], mat_flags: [f32; 3]) {
+    fn add_box(&mut self, center: Vec3, size: Vec3) {
         let h = size * 0.5;
-        let x0 = center.x - h.x;
-        let x1 = center.x + h.x;
-        let y0 = center.y - h.y;
-        let y1 = center.y + h.y;
-        let z0 = center.z - h.z;
-        let z1 = center.z + h.z;
+        let (x0, x1) = (center.x - h.x, center.x + h.x);
+        let (y0, y1) = (center.y - h.y, center.y + h.y);
+        let (z0, z1) = (center.z - h.z, center.z + h.z);
 
-        // +Y top
-        self.add_quad(Vec3::new(x0, y1, z0), Vec3::new(x0, y1, z1), Vec3::new(x1, y1, z1), Vec3::new(x1, y1, z0), Vec3::Y, color, mat_flags);
-        // -Y bottom
-        self.add_quad(Vec3::new(x0, y0, z1), Vec3::new(x0, y0, z0), Vec3::new(x1, y0, z0), Vec3::new(x1, y0, z1), Vec3::NEG_Y, color, mat_flags);
-        // +Z front
-        self.add_quad(Vec3::new(x0, y0, z1), Vec3::new(x1, y0, z1), Vec3::new(x1, y1, z1), Vec3::new(x0, y1, z1), Vec3::Z, color, mat_flags);
-        // -Z back
-        self.add_quad(Vec3::new(x1, y0, z0), Vec3::new(x0, y0, z0), Vec3::new(x0, y1, z0), Vec3::new(x1, y1, z0), Vec3::NEG_Z, color, mat_flags);
-        // +X right
-        self.add_quad(Vec3::new(x1, y0, z1), Vec3::new(x1, y0, z0), Vec3::new(x1, y1, z0), Vec3::new(x1, y1, z1), Vec3::X, color, mat_flags);
-        // -X left
-        self.add_quad(Vec3::new(x0, y0, z0), Vec3::new(x0, y0, z1), Vec3::new(x0, y1, z1), Vec3::new(x0, y1, z0), Vec3::NEG_X, color, mat_flags);
+        self.add_quad(Vec3::new(x0, y1, z0), Vec3::new(x0, y1, z1), Vec3::new(x1, y1, z1), Vec3::new(x1, y1, z0), Vec3::Y);
+        self.add_quad(Vec3::new(x0, y0, z1), Vec3::new(x0, y0, z0), Vec3::new(x1, y0, z0), Vec3::new(x1, y0, z1), Vec3::NEG_Y);
+        self.add_quad(Vec3::new(x0, y0, z1), Vec3::new(x1, y0, z1), Vec3::new(x1, y1, z1), Vec3::new(x0, y1, z1), Vec3::Z);
+        self.add_quad(Vec3::new(x1, y0, z0), Vec3::new(x0, y0, z0), Vec3::new(x0, y1, z0), Vec3::new(x1, y1, z0), Vec3::NEG_Z);
+        self.add_quad(Vec3::new(x1, y0, z1), Vec3::new(x1, y0, z0), Vec3::new(x1, y1, z0), Vec3::new(x1, y1, z1), Vec3::X);
+        self.add_quad(Vec3::new(x0, y0, z0), Vec3::new(x0, y0, z1), Vec3::new(x0, y1, z1), Vec3::new(x0, y1, z0), Vec3::NEG_X);
     }
 
-    fn add_cylinder_y(
-        &mut self,
-        center: Vec3,
-        radius: f32,
-        height: f32,
-        segs: u32,
-        color: [f32; 3],
-        mat_flags: [f32; 3],
-    ) {
+    fn add_cylinder_y(&mut self, center: Vec3, radius: f32, height: f32, segs: u32) {
         let half = height * 0.5;
-        let top_c = self.push_vert(center + Vec3::new(0.0, half, 0.0), Vec3::Y, color, mat_flags);
-        let bot_c = self.push_vert(center - Vec3::new(0.0, half, 0.0), Vec3::NEG_Y, color, mat_flags);
+        let top_c = self.push_vert(center + Vec3::new(0.0, half, 0.0), Vec3::Y);
+        let bot_c = self.push_vert(center - Vec3::new(0.0, half, 0.0), Vec3::NEG_Y);
 
         for i in 0..segs {
             let a0 = (i as f32 / segs as f32) * TAU;
@@ -237,64 +310,19 @@ impl MeshBuilder {
             let p_b0 = center + d0 * radius - Vec3::new(0.0, half, 0.0);
             let p_b1 = center + d1 * radius - Vec3::new(0.0, half, 0.0);
 
-            // Side quad (CCW from outside: t0 -> t1 -> b1 -> b0? Check cross: (t1-t0) x (b0-t0) points outward)
-            let st0 = self.push_vert(p_t0, d0, color, mat_flags);
-            let st1 = self.push_vert(p_t1, d1, color, mat_flags);
-            let sb0 = self.push_vert(p_b0, d0, color, mat_flags);
-            let sb1 = self.push_vert(p_b1, d1, color, mat_flags);
+            let st0 = self.push_vert(p_t0, d0);
+            let st1 = self.push_vert(p_t1, d1);
+            let sb0 = self.push_vert(p_b0, d0);
+            let sb1 = self.push_vert(p_b1, d1);
             self.indices.extend_from_slice(&[st0, st1, sb1, st0, sb1, sb0]);
 
-            // Top cap (CCW from +Y)
-            let ct0 = self.push_vert(p_t0, Vec3::Y, color, mat_flags);
-            let ct1 = self.push_vert(p_t1, Vec3::Y, color, mat_flags);
+            let ct0 = self.push_vert(p_t0, Vec3::Y);
+            let ct1 = self.push_vert(p_t1, Vec3::Y);
             self.indices.extend_from_slice(&[top_c, ct1, ct0]);
 
-            // Bottom cap (CCW from -Y)
-            let cb0 = self.push_vert(p_b0, Vec3::NEG_Y, color, mat_flags);
-            let cb1 = self.push_vert(p_b1, Vec3::NEG_Y, color, mat_flags);
+            let cb0 = self.push_vert(p_b0, Vec3::NEG_Y);
+            let cb1 = self.push_vert(p_b1, Vec3::NEG_Y);
             self.indices.extend_from_slice(&[bot_c, cb0, cb1]);
-        }
-    }
-
-    fn add_cylinder_x(
-        &mut self,
-        center: Vec3,
-        radius: f32,
-        width: f32,
-        segs: u32,
-        color: [f32; 3],
-        mat_flags: [f32; 3],
-    ) {
-        let half = width * 0.5;
-        let r_c = self.push_vert(center + Vec3::new(half, 0.0, 0.0), Vec3::X, color, mat_flags);
-        let l_c = self.push_vert(center - Vec3::new(half, 0.0, 0.0), Vec3::NEG_X, color, mat_flags);
-
-        for i in 0..segs {
-            let a0 = (i as f32 / segs as f32) * TAU;
-            let a1 = ((i + 1) as f32 / segs as f32) * TAU;
-            let (s0, c0) = a0.sin_cos();
-            let (s1, c1) = a1.sin_cos();
-            let d0 = Vec3::new(0.0, c0, s0);
-            let d1 = Vec3::new(0.0, c1, s1);
-
-            let p_r0 = center + d0 * radius + Vec3::new(half, 0.0, 0.0);
-            let p_r1 = center + d1 * radius + Vec3::new(half, 0.0, 0.0);
-            let p_l0 = center + d0 * radius - Vec3::new(half, 0.0, 0.0);
-            let p_l1 = center + d1 * radius - Vec3::new(half, 0.0, 0.0);
-
-            let sr0 = self.push_vert(p_r0, d0, color, mat_flags);
-            let sr1 = self.push_vert(p_r1, d1, color, mat_flags);
-            let sl0 = self.push_vert(p_l0, d0, color, mat_flags);
-            let sl1 = self.push_vert(p_l1, d1, color, mat_flags);
-            self.indices.extend_from_slice(&[sr0, sl0, sl1, sr0, sl1, sr1]);
-
-            let cr0 = self.push_vert(p_r0, Vec3::X, color, mat_flags);
-            let cr1 = self.push_vert(p_r1, Vec3::X, color, mat_flags);
-            self.indices.extend_from_slice(&[r_c, cr0, cr1]);
-
-            let cl0 = self.push_vert(p_l0, Vec3::NEG_X, color, mat_flags);
-            let cl1 = self.push_vert(p_l1, Vec3::NEG_X, color, mat_flags);
-            self.indices.extend_from_slice(&[l_c, cl1, cl0]);
         }
     }
 }
@@ -302,14 +330,28 @@ impl MeshBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p3ge_assets::load_glb_bytes;
+    use std::path::PathBuf;
 
     #[test]
-    fn scene_mesh_has_valid_indices_and_geometry() {
-        let mesh = build_milestone_scene();
-        assert!(mesh.vertices.len() > 200);
-        assert!(mesh.triangle_count() > 200);
-        assert_eq!(mesh.indices.len() % 3, 0);
-        let max_v = mesh.vertices.len() as u32;
-        assert!(mesh.indices.iter().all(|&i| i < max_v));
+    fn environment_buffer_builds_valid_primitives() {
+        let env = build_environment_buffer();
+        assert_eq!(env.meshes.len(), 1);
+        assert!(env.meshes[0].len() >= 15);
+        let max_v = env.vertices.len() as u32;
+        assert!(env.indices.iter().all(|&i| i < max_v));
+    }
+
+    #[test]
+    fn pack_glb_meshes_packs_chopper_cleanly() {
+        let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.push("../../examples/drive/assets/chopper.glb");
+        let bytes = std::fs::read(&p).expect("read chopper.glb");
+        let glb = load_glb_bytes("chopper.glb", &bytes).expect("parse chopper.glb");
+        let packed = pack_glb_meshes(&glb);
+        assert_eq!(packed.meshes.len(), glb.meshes.len());
+        assert_eq!(packed.total_triangles() as usize, glb.total_triangles());
+        let max_v = packed.vertices.len() as u32;
+        assert!(packed.indices.iter().all(|&i| i < max_v));
     }
 }

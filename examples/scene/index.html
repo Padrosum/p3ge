@@ -3,20 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>P3GE Rust Runtime — Milestone 1 Scene</title>
+  <title>P3GE Rust Runtime — Phase 2 GLB Scene</title>
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <main id="viewport-shell">
     <canvas id="p3ge-canvas" aria-label="P3GE 3D Viewport"></canvas>
 
-    <header class="bar top-bar" aria-label="Engine Identity">
+    <header class="bar top-bar" aria-label="Engine Controls">
       <div class="brand">
         <span class="badge">P3GE</span>
-        <span class="title">Rust + WASM Runtime</span>
+        <span class="title">Rust + WASM Scene</span>
         <span id="stat-state" class="state booting">INIT</span>
       </div>
       <div class="controls">
+        <div class="seg" role="group" aria-label="Vehicle Asset">
+          <button id="btn-chopper" class="active" type="button">Chopper GLB</button>
+          <button id="btn-atv" type="button">ATV GLB</button>
+        </div>
+        <div class="seg" role="group" aria-label="Camera Mode">
+          <button id="btn-cam-orbit" class="active" type="button">Orbit</button>
+          <button id="btn-cam-chase" type="button">Chase</button>
+          <button id="btn-cam-target" type="button">Target</button>
+        </div>
         <button id="btn-pause" type="button">Pause</button>
         <button id="btn-step" type="button">Step 1/60s</button>
         <button id="btn-reset" type="button">Reset Cam</button>
@@ -27,15 +36,16 @@
       <dl class="metrics">
         <div><dt>Backend</dt><dd id="stat-backend">—</dd></div>
         <div><dt>Adapter</dt><dd id="stat-adapter">—</dd></div>
-        <div><dt>Surface</dt><dd id="stat-surface">—</dd></div>
+        <div><dt>Asset / Contract</dt><dd id="stat-asset">—</dd></div>
+        <div><dt>Camera</dt><dd id="stat-cam">—</dd></div>
         <div><dt>Viewport</dt><dd id="stat-res">—</dd></div>
         <div><dt>FPS</dt><dd id="stat-fps">—</dd></div>
         <div><dt>Frame / Sim</dt><dd id="stat-ms">—</dd></div>
         <div><dt>Fixed Steps</dt><dd id="stat-steps">—</dd></div>
-        <div><dt>Draws / Tris</dt><dd id="stat-geom">—</dd></div>
+        <div><dt>Draws / Culled / Tris</dt><dd id="stat-geom">—</dd></div>
         <div><dt>WASM Heap</dt><dd id="stat-mem">—</dd></div>
       </dl>
-      <p class="hint">Drag to orbit · Scroll to zoom · Space pause · R reset</p>
+      <p class="hint">Drag orbit · Scroll zoom · C camera · Space pause · R reset</p>
     </section>
 
     <div id="error-banner" hidden role="alert"></div>

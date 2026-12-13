@@ -1,11 +1,10 @@
-//! Internal MIT-pure WebGL2 fallback renderer (`web-sys::WebGl2RenderingContext`).
+//! Internal MIT-pure WebGL2 fallback PBR renderer (`web-sys::WebGl2RenderingContext`).
 //!
-//! Automatically activated when browser WebGPU (`navigator.gpu`) is unavailable.
-//! Mirrors `shaders/basic3d.wgsl` lighting, sky, ground markings, and ACESFilmic tone mapping
-//! without introducing `naga` or `codespan-reporting` (Apache-2.0 only).
+//! Mirrors `shaders/scene_pbr.wgsl` (Cook-Torrance GGX, clearcoat, emissive, sky IBL,
+//! double-sided shading, asphalt test pad, ACESFilmic tone mapping) with zero Apache-2.0 deps.
 
-use crate::scene_mesh::{SceneMesh, Vertex};
-use crate::{BackendInfo, FrameUniforms, RenderStats};
+use crate::scene_mesh::{MeshVertex, PackedBuffer};
+use crate::{BackendInfo, DrawItem, DrawSource, DrawUniforms, FrameUniforms, RenderStats};
 use wasm_bindgen::JsCast;
 use web_sys::{
     HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlBuffer, WebGlProgram, WebGlShader,
@@ -58,42 +57,46 @@ void main() {
 }
 "#;
 
-const MESH_VS: &str = r#"#version 300 es
+const PBR_VS: &str = r#"#version 300 es
 precision highp float;
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_norm;
-layout(location = 2) in vec3 a_col;
-layout(location = 3) in vec3 a_flags;
+layout(location = 2) in vec2 a_uv;
 
 uniform mat4 u_view_proj;
 uniform mat4 u_model;
+uniform vec4 u_norm0;
+uniform vec4 u_norm1;
+uniform vec4 u_norm2;
 
 out vec3 v_world_pos;
 out vec3 v_world_norm;
-out vec3 v_col;
-out vec3 v_flags;
+out vec2 v_uv;
 
 void main() {
-    bool is_hero = a_flags.z > 0.5 && a_flags.z < 1.5;
-    vec4 wpos = is_hero ? (u_model * vec4(a_pos, 1.0)) : vec4(a_pos, 1.0);
-    vec3 wnorm = is_hero ? (u_model * vec4(a_norm, 0.0)).xyz : a_norm;
+    vec4 wpos = u_model * vec4(a_pos, 1.0);
+    mat3 nmat = mat3(u_norm0.xyz, u_norm1.xyz, u_norm2.xyz);
     gl_Position = u_view_proj * wpos;
     v_world_pos = wpos.xyz;
-    v_world_norm = normalize(wnorm);
-    v_col = a_col;
-    v_flags = a_flags;
+    v_world_norm = normalize(nmat * a_norm);
+    v_uv = a_uv;
 }
 "#;
 
-const MESH_FS: &str = r#"#version 300 es
+const PBR_FS: &str = r#"#version 300 es
 precision highp float;
+const float PI = 3.14159265359;
+
 in vec3 v_world_pos;
 in vec3 v_world_norm;
-in vec3 v_col;
-in vec3 v_flags;
+in vec2 v_uv;
 
 uniform vec4 u_camera_pos;
 uniform vec4 u_sun_dir;
+uniform vec4 u_base_color;
+uniform vec4 u_emissive_cc;
+uniform vec4 u_mat_params;
+
 out vec4 frag_color;
 
 vec3 aces_tonemap(vec3 x) {
@@ -115,17 +118,35 @@ vec3 sky_color(vec3 dir, vec3 sun_dir) {
     return col;
 }
 
+float d_ggx(float ndh, float a) {
+    float a2 = a * a;
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-5);
+}
+
+float g_schlick_ggx(float ndv, float k) {
+    return ndv / max(ndv * (1.0 - k) + k, 1e-5);
+}
+
+float g_smith(float ndv, float ndl, float rough) {
+    float r = rough + 1.0;
+    float k = (r * r) * 0.125;
+    return g_schlick_ggx(ndv, k) * g_schlick_ggx(ndl, k);
+}
+
 void main() {
     vec3 n = normalize(v_world_norm);
+    if (!gl_FrontFacing) n = -n;
     vec3 v = normalize(u_camera_pos.xyz - v_world_pos);
     vec3 l = normalize(u_sun_dir.xyz);
     vec3 h = normalize(l + v);
 
-    vec3 albedo = v_col;
-    float roughness = clamp(v_flags.x, 0.08, 1.0);
-    float metallic = clamp(v_flags.y, 0.0, 1.0);
+    vec3 albedo = u_base_color.rgb;
+    float roughness = clamp(u_mat_params.x, 0.045, 1.0);
+    float metallic = clamp(u_mat_params.y, 0.0, 1.0);
+    float clearcoat = clamp(u_emissive_cc.w, 0.0, 1.0);
 
-    if (v_flags.z > 1.5) {
+    if (u_mat_params.z > 1.5) {
         float gx = abs(fract(v_world_pos.x * 0.5 + 0.5) - 0.5);
         float gz = abs(fract(v_world_pos.z * 0.5 + 0.5) - 0.5);
         float grid_line = 1.0 - smoothstep(0.015, 0.032, min(gx, gz));
@@ -140,54 +161,82 @@ void main() {
         albedo = mix(albedo, vec3(0.42, 0.45, 0.49), major_line * 0.55);
         albedo = mix(albedo, vec3(0.88, 0.68, 0.18), center_dash * 0.85);
         albedo = mix(albedo, vec3(0.82, 0.82, 0.80), edge_line * 0.65);
-        float ao = smoothstep(0.8, 3.2, length(v_world_pos.xz));
-        albedo *= mix(0.62, 1.0, ao);
-        roughness = mix(0.88, 0.65, major_line);
+        float ao = smoothstep(0.9, 3.2, length(v_world_pos.xz));
+        albedo *= mix(0.60, 1.0, ao);
+        roughness = mix(0.88, 0.62, major_line);
     }
 
     float ndl = max(dot(n, l), 0.0);
-    float ndh = max(dot(n, h), 0.0);
     float ndv = max(dot(n, v), 0.001);
+    float ndh = max(dot(n, h), 0.0);
+    float hdv = max(dot(h, v), 0.0);
 
-    float spec_pow = mix(140.0, 12.0, roughness * roughness);
     vec3 f0 = mix(vec3(0.04), albedo, metallic);
-    vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
-    vec3 spec = fresnel * pow(ndh, spec_pow) * (1.2 - 0.8 * roughness) * step(0.001, ndl);
+    vec3 f = f0 + (1.0 - f0) * pow(1.0 - hdv, 5.0);
+    float a = roughness * roughness;
+    float ndf = d_ggx(ndh, a);
+    float g = g_smith(ndv, ndl, roughness);
+    vec3 spec = (ndf * g * f) / max(4.0 * ndv * ndl, 1e-4);
+    vec3 kd = (vec3(1.0) - f) * (1.0 - metallic);
+    vec3 sun_radiance = vec3(1.20, 0.98, 0.80) * 2.75;
+    vec3 lit = (kd * albedo / PI + spec) * sun_radiance * ndl;
 
-    vec3 sun_col = vec3(1.18, 0.96, 0.78) * 1.95;
-    vec3 hemi = mix(vec3(0.24, 0.20, 0.17), vec3(0.34, 0.48, 0.68), n.y * 0.5 + 0.5);
-    vec3 env_spec = sky_color(reflect(-v, n), l) * fresnel * (1.0 - roughness) * 0.45;
+    if (clearcoat > 0.01) {
+        float cc_rough = 0.08;
+        float cc_f = 0.04 + 0.96 * pow(1.0 - hdv, 5.0);
+        float cc_d = d_ggx(ndh, cc_rough * cc_rough);
+        float cc_g = g_smith(ndv, ndl, cc_rough);
+        float cc_spec = (cc_d * cc_g * cc_f) / max(4.0 * ndv * ndl, 1e-4);
+        lit += vec3(cc_spec * clearcoat) * sun_radiance * ndl * 0.55;
+    }
 
-    vec3 lit = albedo * (1.0 - metallic) * (ndl * sun_col + hemi * 0.65) + spec * sun_col + env_spec;
+    vec3 hemi = mix(vec3(0.26, 0.22, 0.19), vec3(0.42, 0.56, 0.78), n.y * 0.5 + 0.5);
+    vec3 f_env = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - ndv, 5.0);
+    vec3 r_dir = reflect(-v, n);
+    vec3 sky_refl = mix(sky_color(r_dir, l), hemi * 1.15, roughness * roughness);
+    vec3 spec_ibl = sky_refl * f_env * (1.0 - 0.55 * roughness);
+    vec3 diff_ibl = albedo * (1.0 - metallic) * hemi * 0.62;
+    vec3 cc_ibl = sky_color(r_dir, l) * (0.04 + 0.96 * pow(1.0 - ndv, 5.0)) * clearcoat * 0.40;
+
+    lit += diff_ibl + spec_ibl + cc_ibl + u_emissive_cc.xyz;
 
     float dist = length(u_camera_pos.xyz - v_world_pos);
-    float fog_f = 1.0 - exp(-pow(dist * 0.017, 1.8));
+    float fog_f = 1.0 - exp(-pow(dist * 0.015, 1.8));
     vec3 view_dir = normalize(v_world_pos - u_camera_pos.xyz);
     vec3 fog_col = sky_color(vec3(view_dir.x, max(view_dir.y, 0.03), view_dir.z), l);
     lit = mix(lit, fog_col, clamp(fog_f, 0.0, 0.92));
 
     vec3 mapped = pow(aces_tonemap(lit * u_sun_dir.w), vec3(1.0 / 2.2));
-    frag_color = vec4(mapped, 1.0);
+    frag_color = vec4(mapped, u_base_color.a);
 }
 "#;
+
+struct GlMeshBuf {
+    vao: WebGlVertexArrayObject,
+    vbo: WebGlBuffer,
+    ibo: WebGlBuffer,
+}
 
 pub struct WebGl2Backend {
     gl: Gl,
     sky_prog: WebGlProgram,
-    mesh_prog: WebGlProgram,
+    pbr_prog: WebGlProgram,
     sky_vao: WebGlVertexArrayObject,
-    mesh_vao: WebGlVertexArrayObject,
-    _vbo: WebGlBuffer,
-    _ibo: WebGlBuffer,
+    env_gl: GlMeshBuf,
+    asset_gl: Option<GlMeshBuf>,
     u_sky_inv_vp: Option<WebGlUniformLocation>,
     u_sky_cam: Option<WebGlUniformLocation>,
     u_sky_sun: Option<WebGlUniformLocation>,
-    u_mesh_vp: Option<WebGlUniformLocation>,
-    u_mesh_model: Option<WebGlUniformLocation>,
-    u_mesh_cam: Option<WebGlUniformLocation>,
-    u_mesh_sun: Option<WebGlUniformLocation>,
-    index_count: i32,
-    triangle_count: u32,
+    u_pbr_vp: Option<WebGlUniformLocation>,
+    u_pbr_model: Option<WebGlUniformLocation>,
+    u_pbr_norm0: Option<WebGlUniformLocation>,
+    u_pbr_norm1: Option<WebGlUniformLocation>,
+    u_pbr_norm2: Option<WebGlUniformLocation>,
+    u_pbr_cam: Option<WebGlUniformLocation>,
+    u_pbr_sun: Option<WebGlUniformLocation>,
+    u_pbr_base: Option<WebGlUniformLocation>,
+    u_pbr_emissive_cc: Option<WebGlUniformLocation>,
+    u_pbr_mat: Option<WebGlUniformLocation>,
     width: u32,
     height: u32,
     info: BackendInfo,
@@ -198,7 +247,7 @@ impl WebGl2Backend {
         canvas: &HtmlCanvasElement,
         width: u32,
         height: u32,
-        mesh: &SceneMesh,
+        env_buf: &PackedBuffer,
     ) -> Result<Self, String> {
         let opts = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&opts, &"antialias".into(), &true.into());
@@ -214,46 +263,27 @@ impl WebGl2Backend {
             .map_err(|_| String::from("failed cast to WebGl2RenderingContext"))?;
 
         let sky_prog = link_program(&gl, SKY_VS, SKY_FS)?;
-        let mesh_prog = link_program(&gl, MESH_VS, MESH_FS)?;
-
+        let pbr_prog = link_program(&gl, PBR_VS, PBR_FS)?;
         let sky_vao = gl
             .create_vertex_array()
             .ok_or_else(|| String::from("create sky VAO failed"))?;
-        let mesh_vao = gl
-            .create_vertex_array()
-            .ok_or_else(|| String::from("create mesh VAO failed"))?;
-        let vbo = gl
-            .create_buffer()
-            .ok_or_else(|| String::from("create VBO failed"))?;
-        let ibo = gl
-            .create_buffer()
-            .ok_or_else(|| String::from("create IBO failed"))?;
-
-        gl.bind_vertex_array(Some(&mesh_vao));
-        gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
-        let vbytes = bytemuck::cast_slice(&mesh.vertices);
-        gl.buffer_data_with_u8_array(Gl::ARRAY_BUFFER, vbytes, Gl::STATIC_DRAW);
-
-        gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&ibo));
-        let ibytes = bytemuck::cast_slice(&mesh.indices);
-        gl.buffer_data_with_u8_array(Gl::ELEMENT_ARRAY_BUFFER, ibytes, Gl::STATIC_DRAW);
-
-        let stride = core::mem::size_of::<Vertex>() as i32;
-        for (loc, offset) in [(0u32, 0i32), (1, 12), (2, 24), (3, 36)] {
-            gl.enable_vertex_attrib_array(loc);
-            gl.vertex_attrib_pointer_with_i32(loc, 3, Gl::FLOAT, false, stride, offset);
-        }
-        gl.bind_vertex_array(None);
+        let env_gl = create_gl_mesh(&gl, env_buf)?;
 
         let u_sky_inv_vp = gl.get_uniform_location(&sky_prog, "u_inv_view_proj");
         let u_sky_cam = gl.get_uniform_location(&sky_prog, "u_camera_pos");
         let u_sky_sun = gl.get_uniform_location(&sky_prog, "u_sun_dir");
-        let u_mesh_vp = gl.get_uniform_location(&mesh_prog, "u_view_proj");
-        let u_mesh_model = gl.get_uniform_location(&mesh_prog, "u_model");
-        let u_mesh_cam = gl.get_uniform_location(&mesh_prog, "u_camera_pos");
-        let u_mesh_sun = gl.get_uniform_location(&mesh_prog, "u_sun_dir");
 
-        // Query GPU adapter string cleanly
+        let u_pbr_vp = gl.get_uniform_location(&pbr_prog, "u_view_proj");
+        let u_pbr_model = gl.get_uniform_location(&pbr_prog, "u_model");
+        let u_pbr_norm0 = gl.get_uniform_location(&pbr_prog, "u_norm0");
+        let u_pbr_norm1 = gl.get_uniform_location(&pbr_prog, "u_norm1");
+        let u_pbr_norm2 = gl.get_uniform_location(&pbr_prog, "u_norm2");
+        let u_pbr_cam = gl.get_uniform_location(&pbr_prog, "u_camera_pos");
+        let u_pbr_sun = gl.get_uniform_location(&pbr_prog, "u_sun_dir");
+        let u_pbr_base = gl.get_uniform_location(&pbr_prog, "u_base_color");
+        let u_pbr_emissive_cc = gl.get_uniform_location(&pbr_prog, "u_emissive_cc");
+        let u_pbr_mat = gl.get_uniform_location(&pbr_prog, "u_mat_params");
+
         let mut adapter = gl
             .get_parameter(Gl::RENDERER)
             .ok()
@@ -278,20 +308,23 @@ impl WebGl2Backend {
         Ok(Self {
             gl,
             sky_prog,
-            mesh_prog,
+            pbr_prog,
             sky_vao,
-            mesh_vao,
-            _vbo: vbo,
-            _ibo: ibo,
+            env_gl,
+            asset_gl: None,
             u_sky_inv_vp,
             u_sky_cam,
             u_sky_sun,
-            u_mesh_vp,
-            u_mesh_model,
-            u_mesh_cam,
-            u_mesh_sun,
-            index_count: mesh.indices.len() as i32,
-            triangle_count: mesh.triangle_count() + 1,
+            u_pbr_vp,
+            u_pbr_model,
+            u_pbr_norm0,
+            u_pbr_norm1,
+            u_pbr_norm2,
+            u_pbr_cam,
+            u_pbr_sun,
+            u_pbr_base,
+            u_pbr_emissive_cc,
+            u_pbr_mat,
             width: w,
             height: h,
             info: BackendInfo {
@@ -306,6 +339,17 @@ impl WebGl2Backend {
         &self.info
     }
 
+    pub fn upload_asset(&mut self, buf: &PackedBuffer) {
+        if let Some(old) = self.asset_gl.take() {
+            self.gl.delete_vertex_array(Some(&old.vao));
+            self.gl.delete_buffer(Some(&old.vbo));
+            self.gl.delete_buffer(Some(&old.ibo));
+        }
+        if let Ok(new_buf) = create_gl_mesh(&self.gl, buf) {
+            self.asset_gl = Some(new_buf);
+        }
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
@@ -314,47 +358,136 @@ impl WebGl2Backend {
         self.gl.viewport(0, 0, w as i32, h as i32);
     }
 
-    pub fn render(&mut self, uniforms: &FrameUniforms) -> RenderStats {
+    pub fn render(
+        &mut self,
+        frame: &FrameUniforms,
+        draws: &[DrawItem],
+        uniform_slab: &[DrawUniforms],
+        culled_draws: u32,
+    ) -> RenderStats {
         let gl = &self.gl;
         gl.viewport(0, 0, self.width as i32, self.height as i32);
         gl.clear_color(0.08, 0.11, 0.17, 1.0);
         gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
 
-        // 1. Sky pass
+        // 1. Sky
         gl.disable(Gl::DEPTH_TEST);
         gl.disable(Gl::CULL_FACE);
         gl.use_program(Some(&self.sky_prog));
         gl.uniform_matrix4fv_with_f32_array(
             self.u_sky_inv_vp.as_ref(),
             false,
-            &uniforms.inv_view_proj,
+            &frame.inv_view_proj,
         );
-        gl.uniform4fv_with_f32_array(self.u_sky_cam.as_ref(), &uniforms.camera_pos);
-        gl.uniform4fv_with_f32_array(self.u_sky_sun.as_ref(), &uniforms.sun_dir);
+        gl.uniform4fv_with_f32_array(self.u_sky_cam.as_ref(), &frame.camera_pos);
+        gl.uniform4fv_with_f32_array(self.u_sky_sun.as_ref(), &frame.sun_dir);
         gl.bind_vertex_array(Some(&self.sky_vao));
         gl.draw_arrays(Gl::TRIANGLES, 0, 3);
 
-        // 2. Lit 3D mesh pass
+        // 2. Frustum-culled PBR environment & GLB draws
         gl.enable(Gl::DEPTH_TEST);
         gl.depth_func(Gl::LESS);
-        gl.enable(Gl::CULL_FACE);
-        gl.cull_face(Gl::BACK);
         gl.front_face(Gl::CCW);
+        gl.cull_face(Gl::BACK);
 
-        gl.use_program(Some(&self.mesh_prog));
-        gl.uniform_matrix4fv_with_f32_array(self.u_mesh_vp.as_ref(), false, &uniforms.view_proj);
-        gl.uniform_matrix4fv_with_f32_array(self.u_mesh_model.as_ref(), false, &uniforms.model);
-        gl.uniform4fv_with_f32_array(self.u_mesh_cam.as_ref(), &uniforms.camera_pos);
-        gl.uniform4fv_with_f32_array(self.u_mesh_sun.as_ref(), &uniforms.sun_dir);
-        gl.bind_vertex_array(Some(&self.mesh_vao));
-        gl.draw_elements_with_i32(Gl::TRIANGLES, self.index_count, Gl::UNSIGNED_INT, 0);
+        gl.use_program(Some(&self.pbr_prog));
+        gl.uniform_matrix4fv_with_f32_array(self.u_pbr_vp.as_ref(), false, &frame.view_proj);
+        gl.uniform4fv_with_f32_array(self.u_pbr_cam.as_ref(), &frame.camera_pos);
+        gl.uniform4fv_with_f32_array(self.u_pbr_sun.as_ref(), &frame.sun_dir);
+
+        let mut draw_calls = 1u32;
+        let mut triangles = 1u32;
+        let mut bound_src: Option<DrawSource> = None;
+        let mut bound_double: Option<bool> = None;
+
+        for (slot, item) in draws.iter().enumerate() {
+            let Some(u) = uniform_slab.get(slot) else {
+                break;
+            };
+            let vao = match item.source {
+                DrawSource::Environment => &self.env_gl.vao,
+                DrawSource::Asset => match &self.asset_gl {
+                    Some(a) => &a.vao,
+                    None => continue,
+                },
+            };
+
+            if bound_src != Some(item.source) {
+                gl.bind_vertex_array(Some(vao));
+                bound_src = Some(item.source);
+            }
+            if bound_double != Some(item.double_sided) {
+                if item.double_sided {
+                    gl.disable(Gl::CULL_FACE);
+                } else {
+                    gl.enable(Gl::CULL_FACE);
+                }
+                bound_double = Some(item.double_sided);
+            }
+
+            gl.uniform_matrix4fv_with_f32_array(self.u_pbr_model.as_ref(), false, &u.model);
+            gl.uniform4fv_with_f32_array(self.u_pbr_norm0.as_ref(), &u.normal_col0);
+            gl.uniform4fv_with_f32_array(self.u_pbr_norm1.as_ref(), &u.normal_col1);
+            gl.uniform4fv_with_f32_array(self.u_pbr_norm2.as_ref(), &u.normal_col2);
+            gl.uniform4fv_with_f32_array(self.u_pbr_base.as_ref(), &u.base_color);
+            gl.uniform4fv_with_f32_array(self.u_pbr_emissive_cc.as_ref(), &u.emissive_clearcoat);
+            gl.uniform4fv_with_f32_array(self.u_pbr_mat.as_ref(), &u.mat_params);
+
+            gl.draw_elements_with_i32(
+                Gl::TRIANGLES,
+                item.index_count as i32,
+                Gl::UNSIGNED_INT,
+                (item.index_offset as i32) * 4,
+            );
+            draw_calls += 1;
+            triangles += item.index_count / 3;
+        }
         gl.bind_vertex_array(None);
 
         RenderStats {
-            draw_calls: 2,
-            triangles: self.triangle_count,
+            draw_calls,
+            culled_draws,
+            triangles,
         }
     }
+}
+
+fn create_gl_mesh(gl: &Gl, buf: &PackedBuffer) -> Result<GlMeshBuf, String> {
+    let vao = gl
+        .create_vertex_array()
+        .ok_or_else(|| String::from("create VAO failed"))?;
+    let vbo = gl
+        .create_buffer()
+        .ok_or_else(|| String::from("create VBO failed"))?;
+    let ibo = gl
+        .create_buffer()
+        .ok_or_else(|| String::from("create IBO failed"))?;
+
+    gl.bind_vertex_array(Some(&vao));
+    gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
+    gl.buffer_data_with_u8_array(
+        Gl::ARRAY_BUFFER,
+        bytemuck::cast_slice(&buf.vertices),
+        Gl::STATIC_DRAW,
+    );
+
+    gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&ibo));
+    gl.buffer_data_with_u8_array(
+        Gl::ELEMENT_ARRAY_BUFFER,
+        bytemuck::cast_slice(&buf.indices),
+        Gl::STATIC_DRAW,
+    );
+
+    let stride = core::mem::size_of::<MeshVertex>() as i32;
+    gl.enable_vertex_attrib_array(0);
+    gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
+    gl.enable_vertex_attrib_array(1);
+    gl.vertex_attrib_pointer_with_i32(1, 3, Gl::FLOAT, false, stride, 12);
+    gl.enable_vertex_attrib_array(2);
+    gl.vertex_attrib_pointer_with_i32(2, 2, Gl::FLOAT, false, stride, 24);
+    gl.bind_vertex_array(None);
+
+    Ok(GlMeshBuf { vao, vbo, ibo })
 }
 
 fn compile_shader(gl: &Gl, kind: u32, src: &str) -> Result<WebGlShader, String> {

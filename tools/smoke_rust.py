@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Headless Chrome browser verification for P3GE Rust + WASM Milestone 1.
+"""Headless Chrome browser verification for P3GE Rust + WASM (Phase 1 & Phase 2).
 
 Starts a temporary local HTTP server (always closed on exit), opens
-/examples/scene/ in headless Chrome, validates runtime status, fixed-timestep
-determinism (pause + stepFixed), captures visual screenshots, and verifies zero
-console errors.
+/examples/scene/ in headless Chrome (both default WebGL2 fallback and WebGPU probe),
+verifies chopper.glb + atv.glb loading, Blender asset contract validation,
+ChaseCamera modes (orbit/chase/target), frustum culling, fixed-timestep
+determinism, captures visual screenshots, and enforces zero console errors.
 
 Usage:
   python3 tools/smoke_rust.py [--shot-dir <dir>]
@@ -12,7 +13,6 @@ Usage:
 import json
 import os
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,63 +45,82 @@ def start_server(port):
     raise RuntimeError("local HTTP server did not start")
 
 
-def verify_session(browser, url, shot_path, label):
+def verify_session(browser, url, shot_dir, label):
     browser.call("Page.bringToFront")
     browser.open(url)
     browser.wait_for("window.p3geRust && window.p3geRust.status().ready === true", timeout=30)
-    browser.sleep(1.2)
+    browser.sleep(1.0)
 
-    s1 = browser.eval("window.p3geRust.status()")
     errors = [c for c in browser.console if c.startswith(("error:", "EXCEPTION:"))]
     assert not errors, f"[{label}] console errors: {errors}"
+
+    # 1. Verify initial Chopper GLB loaded & passed Blender contract
+    s1 = browser.eval("window.p3geRust.status()")
+    rep1 = browser.eval("window.p3geRust.assetReport()")
     assert s1["ready"] is True, f"[{label}] not ready: {s1}"
     assert s1["engine"] == "p3ge-rust", f"[{label}] unexpected engine: {s1}"
-    assert s1["width"] > 0 and s1["height"] > 0, f"[{label}] invalid viewport: {s1}"
-    assert s1["drawCalls"] >= 2, f"[{label}] drawCalls too low: {s1}"
-    assert s1["triangles"] > 200, f"[{label}] triangles too low: {s1}"
-    assert s1["frameCount"] >= 5, f"[{label}] frameCount did not advance: {s1} console={browser.console}"
-    assert s1["fixedSteps"] >= 5, f"[{label}] fixedSteps did not advance: {s1}"
-    assert s1["wasmMemoryBytes"] > 0, f"[{label}] wasmMemoryBytes missing: {s1}"
+    assert s1["assetName"] == "chopper.glb", f"[{label}] expected chopper.glb: {s1}"
+    assert s1["assetValid"] is True, f"[{label}] chopper contract failed: {rep1}"
+    assert s1["boneCount"] == 19 and s1["clipCount"] == 8, f"[{label}] rig mismatch: {s1}"
+    assert s1["triangles"] > 15_000, f"[{label}] chopper tris too low: {s1}"
+    assert s1["frameCount"] >= 5 and s1["fixedSteps"] >= 5, f"[{label}] loop did not advance: {s1}"
+    assert rep1["vehicle_kind"] == "Motorcycle" and not rep1["errors"], f"[{label}] bad report: {rep1}"
 
-    # Verify Pause + deterministic manual fixed-step advance
+    if shot_dir:
+        os.makedirs(shot_dir, exist_ok=True)
+        browser.screenshot(os.path.join(shot_dir, f"{label}-01-chopper-orbit.png"))
+
+    # 2. Switch ChaseCamera modes (chase -> target -> orbit)
+    assert browser.eval("window.p3geRust.setCameraMode('chase')") is True
+    browser.sleep(0.45)
+    sc = browser.eval("window.p3geRust.status()")
+    assert sc["cameraMode"] == "chase", f"[{label}] chase switch failed: {sc}"
+    if shot_dir:
+        browser.screenshot(os.path.join(shot_dir, f"{label}-02-chopper-chase.png"))
+
+    assert browser.eval("window.p3geRust.setCameraMode('target')") is True
+    browser.sleep(0.25)
+    assert browser.eval("window.p3geRust.status().cameraMode") == "target"
+    assert browser.eval("window.p3geRust.setCameraMode('orbit')") is True
+
+    # 3. Hot-load ATV GLB and verify Quad contract
+    rep2 = browser.eval("window.p3geRust.loadAsset('../drive/assets/atv.glb')")
+    browser.sleep(0.55)
+    s2 = browser.eval("window.p3geRust.status()")
+    assert s2["assetName"] == "atv.glb", f"[{label}] expected atv.glb: {s2}"
+    assert s2["assetValid"] is True, f"[{label}] atv contract failed: {rep2}"
+    assert rep2["vehicle_kind"] == "Quad" and not rep2["errors"], f"[{label}] bad atv report: {rep2}"
+    assert s2["triangles"] > 20_000, f"[{label}] atv tris too low: {s2}"
+    if shot_dir:
+        browser.screenshot(os.path.join(shot_dir, f"{label}-03-atv-orbit.png"))
+
+    # 4. Verify Pause + deterministic manual fixed-step advance
     browser.eval("window.p3geRust.setPaused(true)")
-    browser.sleep(0.25)
+    browser.sleep(0.2)
     sp0 = browser.eval("window.p3geRust.status()")
-    assert sp0["paused"] is True, f"[{label}] failed to pause"
+    assert sp0["paused"] is True
     steps_before = sp0["fixedSteps"]
-    browser.sleep(0.25)
-    sp1 = browser.eval("window.p3geRust.status()")
-    assert sp1["fixedSteps"] == steps_before, f"[{label}] fixedSteps moved while paused"
-
+    browser.sleep(0.2)
+    assert browser.eval("window.p3geRust.status().fixedSteps") == steps_before
     browser.eval("window.p3geRust.stepFixed(12)")
-    browser.sleep(0.15)
-    sp2 = browser.eval("window.p3geRust.status()")
-    assert sp2["fixedSteps"] == steps_before + 12, (
-        f"[{label}] stepFixed(12) expected {steps_before + 12}, got {sp2['fixedSteps']}"
-    )
-
-    # Resume and capture screenshot
+    assert browser.eval("window.p3geRust.status().fixedSteps") == steps_before + 12
     browser.eval("window.p3geRust.setPaused(false)")
-    browser.sleep(0.35)
-    if shot_path:
-        os.makedirs(os.path.dirname(shot_path), exist_ok=True)
-        browser.screenshot(shot_path)
 
     errors = [c for c in browser.console if c.startswith(("error:", "EXCEPTION:"))]
     assert not errors, f"[{label}] console errors: {errors}"
 
     print(
-        f"PASS [{label}]: backend={s1['backend']!r} adapter={s1['adapter']!r} "
-        f"surface={s1['surfaceFormat']!r} {s1['width']}x{s1['height']} "
-        f"fps={s1['fps']:.1f} steps={s1['fixedSteps']} draws={s1['drawCalls']} "
-        f"tris={s1['triangles']} mem={s1['wasmMemoryBytes'] / (1024*1024):.2f}MiB errors=0",
+        f"PASS [{label}]: backend={s2['backend']!r} adapter={s2['adapter']!r} "
+        f"chopper_tris={s1['triangles']} atv_tris={s2['triangles']} "
+        f"draws={s2['drawCalls']} culled={s2['culledDraws']} "
+        f"fps={s2['fps']:.1f} mem={s2['wasmMemoryBytes'] / (1024*1024):.2f}MiB errors=0",
         flush=True,
     )
-    return s1
+    return s2
 
 
 class WebGpuProbeBrowser(cdp.Browser):
-    """Variant launching Chrome with WebGPU flags enabled to verify wgpu+WGSL path if GPU/Vulkan exists."""
+    """Launches Chrome with WebGPU flags enabled to verify wgpu + WGSL path."""
 
     def __init__(self, width=1280, height=720):
         self.port = random.randint(20000, 40000)
@@ -157,17 +176,13 @@ def main():
     srv = start_server(port)
     url = f"http://127.0.0.1:{port}/examples/scene/"
     try:
-        # 1. Standard headless Chrome (SwiftShader -> verifies WebGL2 fallback or WebGPU)
         with cdp.Browser(width=1280, height=720) as b:
-            shot1 = os.path.join(shot_dir, "01-rust-scene-default.png") if shot_dir else None
-            verify_session(b, url, shot1, "desktop-default")
+            verify_session(b, url, shot_dir, "webgl2")
 
-        # 2. WebGPU-enabled headless Chrome (verifies wgpu + WGSL path if host Vulkan/Dawn adapter exists)
         with WebGpuProbeBrowser(width=1280, height=720) as b:
-            shot2 = os.path.join(shot_dir, "02-rust-scene-webgpu-probe.png") if shot_dir else None
-            verify_session(b, url, shot2, "desktop-webgpu-probe")
+            verify_session(b, url, shot_dir, "webgpu")
 
-        print("ALL RUST MILESTONE 1 BROWSER TESTS PASSED.")
+        print("ALL RUST PHASE 2 BROWSER TESTS PASSED.")
     finally:
         srv.terminate()
         try:

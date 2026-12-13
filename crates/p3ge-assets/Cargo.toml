@@ -1,0 +1,14 @@
+[package]
+name = "p3ge-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "glTF/GLB asset loader, P3GE metadata parser, and Blender asset contract validator"
+
+[dependencies]
+p3ge-math.workspace = true
+gltf.workspace = true
+serde.workspace = true
+serde_json.workspace = true

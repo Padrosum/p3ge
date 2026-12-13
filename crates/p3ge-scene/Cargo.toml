@@ -1,0 +1,12 @@
+[package]
+name = "p3ge-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Scene graph, frustum culling, and P3GE ChaseCamera (chase/orbit/target)"
+
+[dependencies]
+p3ge-assets.workspace = true
+p3ge-math.workspace = true

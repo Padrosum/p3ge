@@ -1,13 +1,18 @@
-//! WebGPU (`wgpu 31.0.1` + WGSL) primary rendering backend for `wasm32`.
+//! WebGPU (`wgpu 31.0.1` + WGSL) primary PBR rendering backend for `wasm32`.
 //!
-//! Uses browser-native WebGPU (`navigator.gpu`) with `shaders/basic3d.wgsl` directly,
-//! keeping zero `naga`/`codespan-reporting` dependencies in the WASM graph.
+//! Renders procedural golden-hour sky + frustum-culled environment & GLB primitives
+//! using a single persistent dynamic-offset uniform slab (zero per-frame allocations).
 
-use crate::scene_mesh::{SceneMesh, Vertex};
-use crate::{BackendInfo, FrameUniforms, RenderStats};
+use crate::scene_mesh::{MeshVertex, PackedBuffer};
+use crate::{BackendInfo, DrawItem, DrawSource, DrawUniforms, FrameUniforms, RenderStats, MAX_DRAWS};
 use web_sys::HtmlCanvasElement;
 
-const SHADER_WGSL: &str = include_str!("../../../shaders/basic3d.wgsl");
+const SHADER_WGSL: &str = include_str!("../../../shaders/scene_pbr.wgsl");
+
+struct GpuMeshBuf {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+}
 
 pub struct WebGpuBackend {
     surface: wgpu::Surface<'static>,
@@ -16,13 +21,14 @@ pub struct WebGpuBackend {
     config: wgpu::SurfaceConfiguration,
     depth_view: wgpu::TextureView,
     sky_pipeline: wgpu::RenderPipeline,
-    mesh_pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    index_count: u32,
-    triangle_count: u32,
+    pbr_cull_pipeline: wgpu::RenderPipeline,
+    pbr_double_pipeline: wgpu::RenderPipeline,
+    frame_uniform_buf: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
+    draw_uniform_buf: wgpu::Buffer,
+    draw_bind_group: wgpu::BindGroup,
+    env_gpu: GpuMeshBuf,
+    asset_gpu: Option<GpuMeshBuf>,
     is_srgb_surface: bool,
     info: BackendInfo,
 }
@@ -32,9 +38,8 @@ impl WebGpuBackend {
         canvas: HtmlCanvasElement,
         width: u32,
         height: u32,
-        mesh: &SceneMesh,
+        env_buf: &PackedBuffer,
     ) -> Result<Self, String> {
-        // Quick feature check so environments without navigator.gpu fall back cleanly without console noise.
         let win = web_sys::window().ok_or_else(|| String::from("no window"))?;
         let nav = win.navigator();
         let has_gpu = js_sys::Reflect::get(&nav, &"gpu".into())
@@ -49,8 +54,7 @@ impl WebGpuBackend {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
 
-        // Probe adapter and device BEFORE calling `create_surface` (which calls
-        // `canvas.getContext("webgpu")` and permanently locks the canvas against WebGL2 fallback).
+        // Probe adapter & device BEFORE create_surface so WebGL2 fallback stays unlocked.
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -94,7 +98,11 @@ impl WebGpuBackend {
             width: w,
             height: h,
             present_mode: wgpu::PresentMode::AutoVsync,
-            alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
             color_space: wgpu::SurfaceColorSpace::Auto,
@@ -104,18 +112,18 @@ impl WebGpuBackend {
         let depth_view = create_depth_view(&device, w, h);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("p3ge-basic3d-wgsl"),
+            label: Some("p3ge-scene-pbr-wgsl"),
             source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
         });
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        // Bind Group 0: Per-frame uniforms
+        let frame_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("p3ge-frame-uniforms"),
             size: core::mem::size_of::<FrameUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("p3ge-frame-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -128,25 +136,63 @@ impl WebGpuBackend {
                 count: None,
             }],
         });
-
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("p3ge-frame-bg"),
-            layout: &bind_group_layout,
+            layout: &frame_bgl,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
+                resource: frame_uniform_buf.as_entire_binding(),
             }],
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("p3ge-pipeline-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+        // Bind Group 1: Persistent dynamic-offset slab for per-draw transforms & PBR materials
+        let draw_stride = core::mem::size_of::<DrawUniforms>() as u64;
+        let draw_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("p3ge-draw-uniform-slab"),
+            size: draw_stride * (MAX_DRAWS as u64),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("p3ge-draw-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(draw_stride),
+                },
+                count: None,
+            }],
+        });
+        let draw_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("p3ge-draw-bg"),
+            layout: &draw_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &draw_uniform_buf,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(draw_stride),
+                }),
+            }],
+        });
+
+        let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("p3ge-sky-layout"),
+            bind_group_layouts: &[Some(&frame_bgl)],
+            immediate_size: 0,
+        });
+        let pbr_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("p3ge-pbr-layout"),
+            bind_group_layouts: &[Some(&frame_bgl), Some(&draw_bgl)],
             immediate_size: 0,
         });
 
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("p3ge-sky-pipeline"),
-            layout: Some(&pipeline_layout),
+            layout: Some(&sky_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_sky"),
@@ -180,71 +226,12 @@ impl WebGpuBackend {
             cache: None,
         });
 
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: core::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x3 },
-                wgpu::VertexAttribute { offset: 12, shader_location: 1, format: wgpu::VertexFormat::Float32x3 },
-                wgpu::VertexAttribute { offset: 24, shader_location: 2, format: wgpu::VertexFormat::Float32x3 },
-                wgpu::VertexAttribute { offset: 36, shader_location: 3, format: wgpu::VertexFormat::Float32x3 },
-            ],
-        };
+        let pbr_cull_pipeline =
+            create_pbr_pipeline(&device, &pbr_layout, &shader, format, Some(wgpu::Face::Back), "p3ge-pbr-cull");
+        let pbr_double_pipeline =
+            create_pbr_pipeline(&device, &pbr_layout, &shader, format, None, "p3ge-pbr-double");
 
-        let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("p3ge-mesh-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_mesh"),
-                buffers: &[Some(vertex_layout)],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_mesh"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth24Plus,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let vertex_bytes = bytemuck::cast_slice(&mesh.vertices);
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("p3ge-scene-vb"),
-            size: vertex_bytes.len() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
-
-        let index_bytes = bytemuck::cast_slice(&mesh.indices);
-        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("p3ge-scene-ib"),
-            size: index_bytes.len() as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&index_buffer, 0, index_bytes);
+        let env_gpu = upload_packed(&device, &queue, env_buf, "p3ge-env");
 
         let adapter_label = if !adapter_info.name.is_empty() {
             adapter_info.name.clone()
@@ -261,13 +248,14 @@ impl WebGpuBackend {
             config,
             depth_view,
             sky_pipeline,
-            mesh_pipeline,
-            uniform_buffer,
-            uniform_bind_group,
-            vertex_buffer,
-            index_buffer,
-            index_count: mesh.indices.len() as u32,
-            triangle_count: mesh.triangle_count() + 1, // +1 sky fullscreen triangle
+            pbr_cull_pipeline,
+            pbr_double_pipeline,
+            frame_uniform_buf,
+            frame_bind_group,
+            draw_uniform_buf,
+            draw_bind_group,
+            env_gpu,
+            asset_gpu: None,
             is_srgb_surface: is_srgb_format(format),
             info: BackendInfo {
                 backend: String::from("WebGPU (wgpu)"),
@@ -285,6 +273,10 @@ impl WebGpuBackend {
         self.is_srgb_surface
     }
 
+    pub fn upload_asset(&mut self, buf: &PackedBuffer) {
+        self.asset_gpu = Some(upload_packed(&self.device, &self.queue, buf, "p3ge-asset"));
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
@@ -297,9 +289,22 @@ impl WebGpuBackend {
         self.depth_view = create_depth_view(&self.device, w, h);
     }
 
-    pub fn render(&mut self, uniforms: &FrameUniforms) -> RenderStats {
+    pub fn render(
+        &mut self,
+        frame: &FrameUniforms,
+        draws: &[DrawItem],
+        uniform_slab: &[DrawUniforms],
+        culled_draws: u32,
+    ) -> RenderStats {
         self.queue
-            .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+            .write_buffer(&self.frame_uniform_buf, 0, bytemuck::bytes_of(frame));
+        if !uniform_slab.is_empty() {
+            self.queue.write_buffer(
+                &self.draw_uniform_buf,
+                0,
+                bytemuck::cast_slice(uniform_slab),
+            );
+        }
 
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
@@ -320,6 +325,10 @@ impl WebGpuBackend {
                 label: Some("p3ge-frame-encoder"),
             });
 
+        let mut draw_calls = 1u32; // sky pass
+        let mut triangles = 1u32;
+        let stride = core::mem::size_of::<DrawUniforms>() as u32;
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("p3ge-main-pass"),
@@ -328,7 +337,12 @@ impl WebGpuBackend {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.08, g: 0.11, b: 0.17, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.08,
+                            g: 0.11,
+                            b: 0.17,
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -347,24 +361,163 @@ impl WebGpuBackend {
 
             // 1. Procedural golden-hour sky
             pass.set_pipeline(&self.sky_pipeline);
-            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.draw(0..3, 0..1);
 
-            // 2. Lit 3D geometry
-            pass.set_pipeline(&self.mesh_pipeline);
-            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.index_count, 0, 0..1);
+            // 2. Frustum-culled PBR environment & GLB draws
+            let mut bound_double: Option<bool> = None;
+            let mut bound_src: Option<DrawSource> = None;
+
+            for (slot, item) in draws.iter().enumerate() {
+                let gpu_buf = match item.source {
+                    DrawSource::Environment => &self.env_gpu,
+                    DrawSource::Asset => match &self.asset_gpu {
+                        Some(b) => b,
+                        None => continue,
+                    },
+                };
+
+                if bound_double != Some(item.double_sided) {
+                    pass.set_pipeline(if item.double_sided {
+                        &self.pbr_double_pipeline
+                    } else {
+                        &self.pbr_cull_pipeline
+                    });
+                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                    bound_double = Some(item.double_sided);
+                }
+
+                if bound_src != Some(item.source) {
+                    pass.set_vertex_buffer(0, gpu_buf.vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        gpu_buf.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    bound_src = Some(item.source);
+                }
+
+                let dyn_offset = (slot as u32) * stride;
+                pass.set_bind_group(1, &self.draw_bind_group, &[dyn_offset]);
+                pass.draw_indexed(
+                    item.index_offset..(item.index_offset + item.index_count),
+                    0,
+                    0..1,
+                );
+                draw_calls += 1;
+                triangles += item.index_count / 3;
+            }
         }
 
         self.queue.submit(core::iter::once(encoder.finish()));
         self.queue.present(output);
 
         RenderStats {
-            draw_calls: 2,
-            triangles: self.triangle_count,
+            draw_calls,
+            culled_draws,
+            triangles,
         }
+    }
+}
+
+fn create_pbr_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    cull_mode: Option<wgpu::Face>,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: core::mem::size_of::<MeshVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &[
+            wgpu::VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 12,
+                shader_location: 1,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+            wgpu::VertexAttribute {
+                offset: 24,
+                shader_location: 2,
+                format: wgpu::VertexFormat::Float32x2,
+            },
+        ],
+    };
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_pbr"),
+            buffers: &[Some(vertex_layout)],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_pbr"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn upload_packed(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buf: &PackedBuffer,
+    label: &str,
+) -> GpuMeshBuf {
+    let vbytes = bytemuck::cast_slice(&buf.vertices);
+    let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (vbytes.len() as u64).max(32),
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    if !vbytes.is_empty() {
+        queue.write_buffer(&vertex_buffer, 0, vbytes);
+    }
+
+    let ibytes = bytemuck::cast_slice(&buf.indices);
+    let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (ibytes.len() as u64).max(16),
+        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    if !ibytes.is_empty() {
+        queue.write_buffer(&index_buffer, 0, ibytes);
+    }
+
+    GpuMeshBuf {
+        vertex_buffer,
+        index_buffer,
     }
 }
 

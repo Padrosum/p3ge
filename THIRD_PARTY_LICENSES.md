@@ -16,6 +16,7 @@ are permitted in the P3GE Rust dependency graph.
 | `bumpalo` | `3.20.4` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/fitzgen/bumpalo |
 | `bytemuck` | `1.25.2` | `Zlib OR Apache-2.0 OR MIT` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/Lokathor/bytemuck |
 | `bytemuck_derive` | `1.12.1` | `Zlib OR Apache-2.0 OR MIT` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/Lokathor/bytemuck |
+| `byteorder` | `1.5.1` | `Unlicense OR MIT` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/BurntSushi/byteorder |
 | `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/rust-lang/cfg-if |
 | `cfg_aliases` | `0.2.2` | `MIT` | `wasm32-unknown-unknown` | https://github.com/katharostech/cfg_aliases |
 | `concurrent-queue` | `2.5.0` | `Apache-2.0 OR MIT` | `wasm32-unknown-unknown` | https://github.com/smol-rs/concurrent-queue |
@@ -27,14 +28,21 @@ are permitted in the P3GE Rust dependency graph.
 | `futures-task` | `0.3.34` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/rust-lang/futures-rs |
 | `futures-util` | `0.3.34` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/rust-lang/futures-rs |
 | `glam` | `0.34.3` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/bitshifter/glam-rs |
+| `gltf` | `1.4.1` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/gltf-rs/gltf |
+| `gltf-derive` | `1.4.1` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/gltf-rs/gltf |
+| `gltf-json` | `1.4.1` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/gltf-rs/gltf |
 | `hashbrown` | `0.17.2` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/rust-lang/hashbrown |
 | `indexmap` | `2.15.0` | `Apache-2.0 OR MIT` | `wasm32-unknown-unknown` | https://github.com/indexmap-rs/indexmap |
+| `inflections` | `1.1.1` | `MIT` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://docs.rs/inflections |
+| `itoa` | `1.0.19` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/dtolnay/itoa |
 | `js-sys` | `0.3.107` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
+| `lazy_static` | `1.5.1` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/rust-lang-nursery/lazy-static.rs |
 | `litrs` | `1.1.0` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/LukasKalbertodt/litrs |
 | `lock_api` | `0.4.14` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/Amanieu/parking_lot |
 | `log` | `0.4.35` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/rust-lang/log |
 | `macro_rules_attribute` | `0.2.3` | `Apache-2.0 OR MIT OR Zlib` | `wasm32-unknown-unknown` | https://github.com/danielhenrymantilla/macro_rules_attribute-rs |
 | `macro_rules_attribute-proc_macro` | `0.2.3` | `Apache-2.0 OR MIT OR Zlib` | `wasm32-unknown-unknown` | https://github.com/danielhenrymantilla/macro_rules_attribute-rs |
+| `memchr` | `2.8.4` | `Unlicense OR MIT` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/BurntSushi/memchr |
 | `naga-types` | `31.0.1` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/gfx-rs/wgpu |
 | `once_cell` | `1.21.4` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/matklad/once_cell |
 | `parking_lot` | `0.12.5` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/Amanieu/parking_lot |
@@ -48,9 +56,14 @@ are permitted in the P3GE Rust dependency graph.
 | `rustc-hash` | `1.1.0` | `Apache-2.0/MIT` | `wasm32-unknown-unknown` | https://github.com/rust-lang-nursery/rustc-hash |
 | `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/dtolnay/rustversion |
 | `scopeguard` | `1.2.0` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/bluss/scopeguard |
+| `serde` | `1.0.230` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/serde-rs/serde |
+| `serde_core` | `1.0.230` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/serde-rs/serde |
+| `serde_derive` | `1.0.230` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/serde-rs/serde |
+| `serde_json` | `1.0.157` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/serde-rs/json |
 | `slab` | `0.4.12` | `MIT` | `wasm32-unknown-unknown` | https://github.com/tokio-rs/slab |
 | `smallvec` | `1.16.6` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/smallvec/smallvec |
 | `static_assertions` | `1.1.0` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/nvzqz/static-assertions-rs |
+| `syn` | `2.0.119` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/dtolnay/syn |
 | `syn` | `3.0.10` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/dtolnay/syn |
 | `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/dtolnay/unicode-ident |
 | `wasm-bindgen` | `0.2.130` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/wasm-bindgen/wasm-bindgen |
@@ -62,6 +75,7 @@ are permitted in the P3GE Rust dependency graph.
 | `wgpu` | `31.0.1` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/gfx-rs/wgpu |
 | `wgpu-sync` | `31.0.1` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/gfx-rs/wgpu |
 | `wgpu-types` | `31.0.1` | `MIT OR Apache-2.0` | `wasm32-unknown-unknown` | https://github.com/gfx-rs/wgpu |
+| `zmij` | `1.0.23` | `MIT` | `wasm32-unknown-unknown, x86_64-unknown-linux-gnu` | https://github.com/dtolnay/zmij |
 
 ## Existing Repository Assets & Legacy Components
 

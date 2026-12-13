@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "WebAssembly browser runtime and DOM/Canvas bridge for P3GE"
+description = "WebAssembly browser runtime, async GLB loader, ChaseCamera, and Canvas bridge for P3GE"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -14,8 +14,11 @@ crate-type = ["cdylib", "rlib"]
 p3ge-core.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+p3ge-assets.workspace = true
 p3ge-math.workspace = true
+p3ge-scene.workspace = true
 p3ge-renderer.workspace = true
+serde_json.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
@@ -29,6 +32,7 @@ web-sys = { workspace = true, features = [
     "KeyboardEvent",
     "Performance",
     "PointerEvent",
+    "Response",
     "WheelEvent",
     "Window",
 ] }

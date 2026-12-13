@@ -1,6 +1,6 @@
 :root {
   --ink: #0c0e11;
-  --panel: rgba(12, 14, 17, 0.84);
+  --panel: rgba(12, 14, 17, 0.86);
   --line: rgba(235, 228, 214, 0.16);
   --fg: #efe9dc;
   --muted: #a69e8e;
@@ -59,6 +59,7 @@ html, body {
 
 .top-bar {
   top: 12px;
+  flex-wrap: wrap;
 }
 
 .bottom-bar {
@@ -110,7 +111,17 @@ html, body {
 
 .controls {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+
+.seg {
+  display: inline-flex;
+}
+
+.seg button + button {
+  margin-left: -1px;
 }
 
 .controls button {
@@ -128,10 +139,16 @@ html, body {
   color: var(--accent);
 }
 
+.controls button.active {
+  background: rgba(217, 130, 30, 0.2);
+  border-color: var(--accent);
+  color: #f6c278;
+}
+
 .metrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 18px;
+  gap: 6px 14px;
 }
 
 .metrics > div {
@@ -151,7 +168,7 @@ html, body {
   font-size: 12px;
   color: var(--fg);
   white-space: nowrap;
-  max-width: 240px;
+  max-width: 175px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
