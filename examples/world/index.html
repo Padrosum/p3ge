@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>P3GE Rust Runtime — Phase 4 World, Physics &amp; Skeletal Ragdoll</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main id="viewport-shell">
+    <canvas id="p3ge-canvas" aria-label="P3GE World Viewport"></canvas>
+
+    <header class="bar top-bar" aria-label="World Controls">
+      <div class="brand">
+        <span class="badge">P3GE</span>
+        <span class="title">Drive Circuit · Phase 4</span>
+        <span id="stat-state" class="state booting">INIT</span>
+      </div>
+      <div class="controls">
+        <div class="seg" role="group" aria-label="Vehicle">
+          <button id="btn-chopper" class="active" type="button">Chopper</button>
+          <button id="btn-atv" type="button">ATV 450</button>
+        </div>
+        <div class="seg" role="group" aria-label="Physics Model">
+          <button id="btn-phys-legacy" class="active" type="button">LegacyCompat</button>
+          <button id="btn-phys-dynamic" type="button">DynamicSim</button>
+        </div>
+        <div class="seg" role="group" aria-label="Camera Mode">
+          <button id="btn-cam-chase" class="active" type="button">Chase</button>
+          <button id="btn-cam-orbit" type="button">Orbit</button>
+          <button id="btn-cam-target" type="button">Target</button>
+        </div>
+        <button id="btn-dummy" type="button">Dummy (B)</button>
+        <button id="btn-crash" type="button">Crash (K)</button>
+        <button id="btn-debug" type="button">Debug (F3)</button>
+        <button id="btn-reset" type="button">Reset (R)</button>
+      </div>
+    </header>
+
+    <aside class="cluster" aria-label="Driving & Physics Telemetry">
+      <div class="speed-row">
+        <span id="hud-kmh" class="kmh">0</span>
+        <div class="speed-meta">
+          <span class="unit">KM/H</span>
+          <span id="hud-gear" class="gear">1</span>
+        </div>
+      </div>
+      <div class="rpm-track"><div id="hud-rpm-fill" class="rpm-fill"></div></div>
+      <div class="sub-metrics">
+        <span>SURFACE <strong id="hud-surf">ASPHALT</strong></span>
+        <span>RIDER <strong id="hud-rider" class="flag">RIDING</strong></span>
+        <span>TRACK <strong id="hud-track">0 / 240</strong></span>
+        <span>DUMMIES <strong id="hud-dummies">0 (0 hit)</strong></span>
+      </div>
+    </aside>
+
+    <section class="bar bottom-bar" aria-label="Runtime Status">
+      <dl class="metrics">
+        <div><dt>Backend</dt><dd id="stat-backend">—</dd></div>
+        <div><dt>FPS</dt><dd id="stat-fps">—</dd></div>
+        <div><dt>Steps</dt><dd id="stat-steps">—</dd></div>
+        <div><dt>Draws / Culled / Tris</dt><dd id="stat-geom">—</dd></div>
+        <div><dt>Rider Layers</dt><dd id="stat-layers">—</dd></div>
+        <div><dt>WASM Heap</dt><dd id="stat-mem">—</dd></div>
+      </dl>
+      <p class="hint">WASD drive · Space wheelie · B dummy · K crash ragdoll · F3 debug · R reset</p>
+    </section>
+
+    <div id="error-banner" hidden role="alert"></div>
+  </main>
+
+  <script type="module" src="./boot.js"></script>
+</body>
+</html>

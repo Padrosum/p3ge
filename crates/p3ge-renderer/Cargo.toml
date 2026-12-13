@@ -11,6 +11,7 @@ description = "WebGPU (wgpu + WGSL) primary PBR renderer with MIT-pure WebGL2 fa
 p3ge-assets.workspace = true
 p3ge-math.workspace = true
 p3ge-scene.workspace = true
+p3ge-world.workspace = true
 bytemuck.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

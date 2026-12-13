@@ -45,6 +45,14 @@ def start_server(port):
     raise RuntimeError("local HTTP server did not start")
 
 
+def take_shot(browser, shot_dir, name):
+    if not shot_dir:
+        return
+    os.makedirs(shot_dir, exist_ok=True)
+    browser.screenshot(os.path.join(shot_dir, name))
+    browser.call("Page.bringToFront")
+
+
 def verify_session(browser, url, shot_dir, label):
     browser.call("Page.bringToFront")
     browser.open(url)
@@ -66,17 +74,14 @@ def verify_session(browser, url, shot_dir, label):
     assert s1["frameCount"] >= 5 and s1["fixedSteps"] >= 5, f"[{label}] loop did not advance: {s1}"
     assert rep1["vehicle_kind"] == "Motorcycle" and not rep1["errors"], f"[{label}] bad report: {rep1}"
 
-    if shot_dir:
-        os.makedirs(shot_dir, exist_ok=True)
-        browser.screenshot(os.path.join(shot_dir, f"{label}-01-chopper-orbit.png"))
+    take_shot(browser, shot_dir, f"{label}-01-chopper-orbit.png")
 
     # 2. Switch ChaseCamera modes (chase -> target -> orbit)
     assert browser.eval("window.p3geRust.setCameraMode('chase')") is True
     browser.sleep(0.45)
     sc = browser.eval("window.p3geRust.status()")
     assert sc["cameraMode"] == "chase", f"[{label}] chase switch failed: {sc}"
-    if shot_dir:
-        browser.screenshot(os.path.join(shot_dir, f"{label}-02-chopper-chase.png"))
+    take_shot(browser, shot_dir, f"{label}-02-chopper-chase.png")
 
     assert browser.eval("window.p3geRust.setCameraMode('target')") is True
     browser.sleep(0.25)
@@ -84,15 +89,16 @@ def verify_session(browser, url, shot_dir, label):
     assert browser.eval("window.p3geRust.setCameraMode('orbit')") is True
 
     # 3. Hot-load ATV GLB and verify Quad contract
+    fc_before = browser.eval("window.p3geRust.status().frameCount")
     rep2 = browser.eval("window.p3geRust.loadAsset('../drive/assets/atv.glb')")
-    browser.sleep(0.55)
+    browser.call("Page.bringToFront")
+    browser.wait_for(f"window.p3geRust.status().frameCount >= {fc_before + 2}", timeout=10)
     s2 = browser.eval("window.p3geRust.status()")
     assert s2["assetName"] == "atv.glb", f"[{label}] expected atv.glb: {s2}"
     assert s2["assetValid"] is True, f"[{label}] atv contract failed: {rep2}"
     assert rep2["vehicle_kind"] == "Quad" and not rep2["errors"], f"[{label}] bad atv report: {rep2}"
     assert s2["triangles"] > 20_000, f"[{label}] atv tris too low: {s2}"
-    if shot_dir:
-        browser.screenshot(os.path.join(shot_dir, f"{label}-03-atv-orbit.png"))
+    take_shot(browser, shot_dir, f"{label}-03-atv-orbit.png")
 
     # 4. Verify Pause + deterministic manual fixed-step advance
     browser.eval("window.p3geRust.setPaused(true)")
@@ -134,9 +140,7 @@ def verify_vehicle_session(browser, url, shot_dir, label):
     assert sv1["kmh"] > 60.0, f"[{label}] chopper did not accelerate: {sv1}"
     assert abs(sv1["leanDeg"]) > 5.0, f"[{label}] chopper did not lean: {sv1}"
     assert sv1["gear"] >= 2, f"[{label}] chopper did not shift up: {sv1}"
-    if shot_dir:
-        os.makedirs(shot_dir, exist_ok=True)
-        browser.screenshot(os.path.join(shot_dir, f"{label}-04-vehicle-chopper-lean.png"))
+    take_shot(browser, shot_dir, f"{label}-04-vehicle-chopper-lean.png")
 
     # 2. Switch to DynamicSim + reset + drive over bumps & jump ramp
     browser.eval("window.p3geVehicle.reset()")
@@ -153,14 +157,14 @@ def verify_vehicle_session(browser, url, shot_dir, label):
             saw_air = True
             if shot_dir and not air_shot_taken and st["posY"] > 1.5:
                 browser.sleep(0.12)
-                browser.screenshot(os.path.join(shot_dir, f"{label}-05-vehicle-dynamic-jump.png"))
+                take_shot(browser, shot_dir, f"{label}-05-vehicle-dynamic-jump.png")
                 air_shot_taken = True
     browser.sleep(0.2)
     sv2 = browser.eval("window.p3geVehicle.status()")
     assert max_y > 1.5, f"[{label}] DynamicSim did not climb ramp: max_y={max_y} st={sv2}"
     assert saw_air, f"[{label}] DynamicSim did not launch airborne off ramp: max_y={max_y}"
-    if shot_dir and not air_shot_taken:
-        browser.screenshot(os.path.join(shot_dir, f"{label}-05-vehicle-dynamic-jump.png"))
+    if not air_shot_taken:
+        take_shot(browser, shot_dir, f"{label}-05-vehicle-dynamic-jump.png")
 
     # 3. Switch to ATV in DynamicSim + verify 4 wheel states
     browser.eval("window.p3geVehicle.switchVehicle('atv')")
@@ -170,8 +174,7 @@ def verify_vehicle_session(browser, url, shot_dir, label):
     sv3 = browser.eval("window.p3geVehicle.status()")
     assert sv3["quad"] is True and len(sv3["wheels"]) == 4, f"[{label}] ATV wheel telemetry mismatch: {sv3}"
     assert sv3["kmh"] > 40.0, f"[{label}] ATV did not accelerate: {sv3}"
-    if shot_dir:
-        browser.screenshot(os.path.join(shot_dir, f"{label}-06-vehicle-atv-dynamic.png"))
+    take_shot(browser, shot_dir, f"{label}-06-vehicle-atv-dynamic.png")
 
     browser.eval("window.p3geVehicle.clearInputOverride()")
     browser.eval("window.p3geVehicle.setPaused(false)")
@@ -182,6 +185,59 @@ def verify_vehicle_session(browser, url, shot_dir, label):
         f"PASS [vehicle/{label}]: backend={sv3['backend']!r} chopper_kmh={sv1['kmh']:.1f} "
         f"lean={sv1['leanDeg']:.1f}deg ramp_max_y={max_y:.2f}m air={saw_air} "
         f"atv_kmh={sv3['kmh']:.1f} wheels={len(sv3['wheels'])} errors=0",
+        flush=True,
+    )
+
+
+def verify_world_session(browser, url, shot_dir, label):
+    browser.call("Page.bringToFront")
+    browser.open(url)
+    browser.wait_for("window.p3geWorld && window.p3geWorld.status().ready === true", timeout=30)
+    browser.sleep(0.6)
+
+    sw0 = browser.eval("window.p3geWorld.status()")
+    assert sw0["riderLayers"] == 7, f"[{label}] expected 7 rider additive layers: {sw0}"
+    assert sw0["riderSkinned"] is True, f"[{label}] expected skinned rider mesh: {sw0}"
+    assert sw0["trackCount"] == 240, f"[{label}] expected 240 oval track points: {sw0}"
+
+    # 1. Spawn Body crash mannequin ahead and hit it on the oval circuit
+    browser.eval("window.p3geWorld.setPaused(true)")
+    browser.eval("window.p3geWorld.spawnDummy(12.0)")
+    browser.eval("window.p3geWorld.setInput({gas: 1.0, brake: 0, steer: 0.05, lift: 0})")
+    browser.eval("window.p3geWorld.stepFixed(160)")
+    browser.sleep(0.2)
+    sw1 = browser.eval("window.p3geWorld.status()")
+    assert sw1["dummyHitCount"] >= 1, f"[{label}] dummy was not struck into ragdoll: {sw1}"
+    assert sw1["kmh"] > 50.0, f"[{label}] vehicle did not accelerate on circuit: {sw1}"
+    assert sw1["trackIdx"] > 0, f"[{label}] track progress did not advance: {sw1}"
+    take_shot(browser, shot_dir, f"{label}-07-world-dummy-hit.png")
+
+    # 2. Trigger crash -> 120 Hz skinned RiderRagdoll detach + PhysicsDebugDraw
+    browser.eval("window.p3geWorld.triggerCrash()")
+    assert browser.eval("window.p3geWorld.toggleDebug()") is True
+    browser.eval("window.p3geWorld.stepFixed(150)")
+    browser.sleep(0.25)
+    sw2 = browser.eval("window.p3geWorld.status()")
+    assert sw2["riderRagdoll"] is True, f"[{label}] RiderRagdoll did not activate: {sw2}"
+    assert sw2.get("riderHipsY", -1) > 0.05, f"[{label}] RiderRagdoll hips fell below ground: {sw2}"
+    take_shot(browser, shot_dir, f"{label}-08-world-rider-ragdoll.png")
+
+    # 3. Reset reattaches rider cleanly + empty world.json runtime load works
+    browser.eval("window.p3geWorld.toggleDebug()")
+    browser.eval("window.p3geWorld.reset()")
+    sw3 = browser.eval("window.p3geWorld.status()")
+    assert sw3["riderRagdoll"] is False and sw3["crashed"] is False, f"[{label}] reset failed: {sw3}"
+    assert browser.eval("window.p3geWorld.loadWorldJson('{}')") is True
+    browser.eval("window.p3geWorld.clearInputOverride()")
+    browser.eval("window.p3geWorld.setPaused(false)")
+
+    errors = [c for c in browser.console if c.startswith(("error:", "EXCEPTION:"))]
+    assert not errors, f"[world/{label}] console errors: {errors}"
+    print(
+        f"PASS [world/{label}]: backend={sw2['backend']!r} kmh={sw1['kmh']:.1f} "
+        f"track={sw1['trackIdx']}/{sw1['trackCount']} dummy_hits={sw1['dummyHitCount']} "
+        f"ragdoll={sw2['riderRagdoll']} hips_y={sw2.get('riderHipsY', 0):.2f}m "
+        f"layers={sw0['riderLayers']} errors=0",
         flush=True,
     )
 
@@ -243,18 +299,23 @@ def main():
     srv = start_server(port)
     scene_url = f"http://127.0.0.1:{port}/examples/scene/"
     vehicle_url = f"http://127.0.0.1:{port}/examples/vehicle/"
+    world_url = f"http://127.0.0.1:{port}/examples/world/"
     try:
         with cdp.Browser(width=1280, height=720) as b:
             verify_session(b, scene_url, shot_dir, "webgl2")
         with cdp.Browser(width=1280, height=720) as b:
             verify_vehicle_session(b, vehicle_url, shot_dir, "webgl2")
+        with cdp.Browser(width=1280, height=720) as b:
+            verify_world_session(b, world_url, shot_dir, "webgl2")
 
         with WebGpuProbeBrowser(width=1280, height=720) as b:
             verify_session(b, scene_url, shot_dir, "webgpu")
         with WebGpuProbeBrowser(width=1280, height=720) as b:
             verify_vehicle_session(b, vehicle_url, shot_dir, "webgpu")
+        with WebGpuProbeBrowser(width=1280, height=720) as b:
+            verify_world_session(b, world_url, shot_dir, "webgpu")
 
-        print("ALL RUST PHASE 2 & PHASE 3 BROWSER TESTS PASSED.")
+        print("ALL RUST PHASE 2, PHASE 3 & PHASE 4 BROWSER TESTS PASSED.")
     finally:
         srv.terminate()
         try:

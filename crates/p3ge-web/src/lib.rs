@@ -616,11 +616,15 @@ mod runtime {
 
 #[cfg(target_arch = "wasm32")]
 mod vehicle_demo;
+#[cfg(target_arch = "wasm32")]
+mod world_demo;
 
 #[cfg(target_arch = "wasm32")]
 pub use runtime::start_p3ge_scene;
 #[cfg(target_arch = "wasm32")]
 pub use vehicle_demo::start_p3ge_vehicle;
+#[cfg(target_arch = "wasm32")]
+pub use world_demo::start_p3ge_world;
 
 /// Non-wasm stub helper verifying crate linkage on native host tests.
 pub fn crate_version() -> &'static str {

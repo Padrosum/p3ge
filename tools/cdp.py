@@ -110,9 +110,10 @@ class Browser:
         if mobile:
             self.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
         self.console = []
+        self.call("Page.bringToFront")
         # Açılıştaki about:blank yüklenmeden gezinmek, yeni sayfanın isteklerini
         # (fetch) ERR_ABORTED ile iptal ettiriyor; kısa bekle.
-        time.sleep(2.5)
+        time.sleep(3.5)
 
     def call(self, method, **params):
         self.id += 1
@@ -133,6 +134,7 @@ class Browser:
 
     def open(self, url):
         self.call("Page.navigate", url=url)
+        time.sleep(0.5)
 
     def eval(self, expr):
         r = self.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)

@@ -28,6 +28,7 @@ pub struct WebGpuBackend {
     draw_uniform_buf: wgpu::Buffer,
     draw_bind_group: wgpu::BindGroup,
     env_gpu: GpuMeshBuf,
+    prim_gpu: GpuMeshBuf,
     asset_gpu: Option<GpuMeshBuf>,
     is_srgb_surface: bool,
     info: BackendInfo,
@@ -39,6 +40,7 @@ impl WebGpuBackend {
         width: u32,
         height: u32,
         env_buf: &PackedBuffer,
+        prim_buf: &PackedBuffer,
     ) -> Result<Self, String> {
         let win = web_sys::window().ok_or_else(|| String::from("no window"))?;
         let nav = win.navigator();
@@ -232,6 +234,7 @@ impl WebGpuBackend {
             create_pbr_pipeline(&device, &pbr_layout, &shader, format, None, "p3ge-pbr-double");
 
         let env_gpu = upload_packed(&device, &queue, env_buf, "p3ge-env");
+        let prim_gpu = upload_packed(&device, &queue, prim_buf, "p3ge-prims");
 
         let adapter_label = if !adapter_info.name.is_empty() {
             adapter_info.name.clone()
@@ -255,6 +258,7 @@ impl WebGpuBackend {
             draw_uniform_buf,
             draw_bind_group,
             env_gpu,
+            prim_gpu,
             asset_gpu: None,
             is_srgb_surface: is_srgb_format(format),
             info: BackendInfo {
@@ -273,8 +277,19 @@ impl WebGpuBackend {
         self.is_srgb_surface
     }
 
+    pub fn upload_environment(&mut self, buf: &PackedBuffer) {
+        self.env_gpu = upload_packed(&self.device, &self.queue, buf, "p3ge-env");
+    }
+
     pub fn upload_asset(&mut self, buf: &PackedBuffer) {
         self.asset_gpu = Some(upload_packed(&self.device, &self.queue, buf, "p3ge-asset"));
+    }
+
+    pub fn update_asset_vertices(&mut self, byte_offset: u64, verts: &[MeshVertex]) {
+        if let Some(asset) = &self.asset_gpu {
+            self.queue
+                .write_buffer(&asset.vertex_buffer, byte_offset, bytemuck::cast_slice(verts));
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -371,6 +386,7 @@ impl WebGpuBackend {
             for (slot, item) in draws.iter().enumerate() {
                 let gpu_buf = match item.source {
                     DrawSource::Environment => &self.env_gpu,
+                    DrawSource::Primitives => &self.prim_gpu,
                     DrawSource::Asset => match &self.asset_gpu {
                         Some(b) => b,
                         None => continue,

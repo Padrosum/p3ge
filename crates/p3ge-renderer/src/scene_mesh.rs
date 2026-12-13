@@ -1,10 +1,11 @@
 //! Procedural showcase environment geometry and GLB mesh packing for `p3ge-renderer`.
 
 use bytemuck::{Pod, Zeroable};
-use core::f32::consts::TAU;
+use core::f32::consts::{PI, TAU};
 use p3ge_assets::{LoadedGlb, MaterialAsset};
 use p3ge_math::Vec3;
 use p3ge_scene::BoundingBox;
+use p3ge_world::{TrackData, WorldData};
 
 /// Lean 32-byte interleaved GPU vertex used across both WebGPU (WGSL) and WebGL2 (GLSL).
 #[repr(C)]
@@ -18,6 +19,8 @@ pub struct MeshVertex {
 /// One indexed sub-mesh inside a packed GPU buffer.
 #[derive(Debug, Clone)]
 pub struct PackedPrimitive {
+    pub vertex_offset: u32,
+    pub vertex_count: u32,
     pub index_offset: u32,
     pub index_count: u32,
     pub material: MaterialAsset,
@@ -25,6 +28,15 @@ pub struct PackedPrimitive {
     /// `0.0` = standard PBR mesh, `2.0` = procedural asphalt/grid ground pad.
     pub shader_mode: f32,
     pub cull_frustum: bool,
+}
+
+/// Index ranges for the built-in dynamic unit box & sphere primitives.
+#[derive(Debug, Clone, Copy)]
+pub struct UnitPrimSlices {
+    pub box_index_offset: u32,
+    pub box_index_count: u32,
+    pub sphere_index_offset: u32,
+    pub sphere_index_count: u32,
 }
 
 /// Packed vertex/index buffer plus primitive slices for either environment or GLB meshes.
@@ -72,12 +84,15 @@ pub fn pack_glb_meshes(asset: &LoadedGlb) -> PackedBuffer {
                 .unwrap_or_default();
 
             prims.push(PackedPrimitive {
+                vertex_offset: base_vert,
+                vertex_count: prim.positions.len() as u32,
                 index_offset,
                 index_count: prim.indices.len() as u32,
                 material: mat,
                 local_bounds: BoundingBox::new(prim.bounds_min, prim.bounds_max),
                 shader_mode: 0.0,
-                cull_frustum: true,
+                // Skinned meshes deform outside bind-pose local bounds (especially during Ragdoll)
+                cull_frustum: !prim.is_skinned(),
             });
         }
         meshes.push(prims);
@@ -213,6 +228,263 @@ pub fn build_environment_buffer() -> PackedBuffer {
             true,
         );
         b.add_box(triad + offset, size);
+        b.end_prim();
+    }
+
+    PackedBuffer {
+        vertices: b.vertices,
+        indices: b.indices,
+        meshes: vec![b.prims],
+    }
+}
+
+/// Builds the shared unit box (`1×1×1`) and unit sphere (`r=1`) mesh buffer for articulated
+/// `Body` mannequins, ragdolls, and physics debug overlays.
+pub fn build_unit_primitives_buffer() -> (PackedBuffer, UnitPrimSlices) {
+    let mut b = EnvBuilder::default();
+
+    b.begin_prim(MaterialAsset::default(), 0.0, false);
+    b.add_box(Vec3::ZERO, Vec3::ONE);
+    b.end_prim();
+    let box_p = &b.prims[0];
+    let box_index_offset = box_p.index_offset;
+    let box_index_count = box_p.index_count;
+
+    b.begin_prim(MaterialAsset::default(), 0.0, false);
+    b.add_sphere(Vec3::ZERO, 1.0, 12, 9);
+    b.end_prim();
+    let sph_p = &b.prims[1];
+    let sphere_index_offset = sph_p.index_offset;
+    let sphere_index_count = sph_p.index_count;
+
+    let slices = UnitPrimSlices {
+        box_index_offset,
+        box_index_count,
+        sphere_index_offset,
+        sphere_index_count,
+    };
+    let buf = PackedBuffer {
+        vertices: b.vertices,
+        indices: b.indices,
+        meshes: vec![b.prims],
+    };
+    (buf, slices)
+}
+
+/// Builds the drivable `examples/drive/` oval circuit environment matching `WorldData` & `TrackData`.
+pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> PackedBuffer {
+    let mut b = EnvBuilder::default();
+
+    // 1. Wide 600m x 600m grass infield & surround (y = -0.02)
+    b.begin_prim(
+        MaterialAsset {
+            name: String::from("Grass"),
+            base_color: [0.22, 0.36, 0.18, 1.0],
+            metallic: 0.0,
+            roughness: 0.92,
+            ..Default::default()
+        },
+        0.0,
+        false,
+    );
+    b.add_quad(
+        Vec3::new(-300.0, -0.02, -300.0),
+        Vec3::new(-300.0, -0.02, 300.0),
+        Vec3::new(300.0, -0.02, 300.0),
+        Vec3::new(300.0, -0.02, -300.0),
+        Vec3::Y,
+    );
+    b.end_prim();
+
+    // 2. Closed asphalt oval road strip from track.points
+    let n = track.points.len();
+    let hw = track.half_width as f32;
+    if n >= 3 {
+        b.begin_prim(
+            MaterialAsset {
+                name: String::from("Circuit_Asphalt"),
+                base_color: [0.16, 0.17, 0.19, 1.0],
+                metallic: 0.0,
+                roughness: 0.85,
+                ..Default::default()
+            },
+            0.0,
+            false,
+        );
+        let mut ring_l = Vec::with_capacity(n);
+        let mut ring_r = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = track.points[i];
+            let prev = track.points[(i + n - 1) % n];
+            let next = track.points[(i + 1) % n];
+            let mut tx = (next[0] - prev[0]) as f32;
+            let mut tz = (next[1] - prev[1]) as f32;
+            let l = tx.hypot(tz).max(1e-6);
+            tx /= l;
+            tz /= l;
+            let nx = tz;
+            let nz = -tx;
+            let ax = a[0] as f32;
+            let az = a[1] as f32;
+            ring_l.push(Vec3::new(ax - nx * hw, 0.01, az - nz * hw));
+            ring_r.push(Vec3::new(ax + nx * hw, 0.01, az + nz * hw));
+        }
+        for i in 0..n {
+            let j = (i + 1) % n;
+            b.add_quad(ring_l[i], ring_l[j], ring_r[j], ring_r[i], Vec3::Y);
+        }
+        b.end_prim();
+
+        // Crisp white road edge lines
+        b.begin_prim(
+            MaterialAsset {
+                name: String::from("Circuit_Edges"),
+                base_color: [0.88, 0.88, 0.86, 1.0],
+                metallic: 0.0,
+                roughness: 0.65,
+                ..Default::default()
+            },
+            0.0,
+            false,
+        );
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let l0 = ring_l[i] + Vec3::new(0.0, 0.008, 0.0);
+            let l1 = ring_l[j] + Vec3::new(0.0, 0.008, 0.0);
+            let dir_in0 = (ring_r[i] - ring_l[i]).normalize_or_zero() * 0.25;
+            let dir_in1 = (ring_r[j] - ring_l[j]).normalize_or_zero() * 0.25;
+            b.add_quad(l0, l1, l1 + dir_in1, l0 + dir_in0, Vec3::Y);
+
+            let r0 = ring_r[i] + Vec3::new(0.0, 0.008, 0.0);
+            let r1 = ring_r[j] + Vec3::new(0.0, 0.008, 0.0);
+            b.add_quad(r0 - dir_in0, r1 - dir_in1, r1, r0, Vec3::Y);
+        }
+        b.end_prim();
+
+        // Start / finish line at points[0]
+        b.begin_prim(
+            MaterialAsset {
+                name: String::from("Start_Line"),
+                base_color: [0.94, 0.94, 0.96, 1.0],
+                metallic: 0.0,
+                roughness: 0.55,
+                ..Default::default()
+            },
+            0.0,
+            true,
+        );
+        let p0 = track.points[0];
+        b.add_box(Vec3::new(p0[0] as f32, 0.025, p0[1] as f32), Vec3::new(hw * 2.0, 0.025, 1.4));
+        b.end_prim();
+    }
+
+    // 3. All track barrier posts / trees batched into one draw call
+    if !world.trees.is_empty() {
+        b.begin_prim(
+            MaterialAsset {
+                name: String::from("Barrier_Posts"),
+                base_color: [0.90, 0.49, 0.13, 1.0],
+                metallic: 0.08,
+                roughness: 0.50,
+                ..Default::default()
+            },
+            0.0,
+            false,
+        );
+        for &[tx, tz, _tr] in &world.trees {
+            b.add_cylinder_y(Vec3::new(tx as f32, 0.55, tz as f32), 0.14, 1.1, 8);
+        }
+        b.end_prim();
+    }
+
+    // 4. World solids: curbs (+0.15m raised concrete sidewalk) vs hard props (barrier blocks)
+    for (i, rect) in world.solids.iter().enumerate() {
+        let is_curb = world.solid_curb.get(i).copied().unwrap_or(false);
+        let cx = ((rect.x0 + rect.x1) * 0.5) as f32;
+        let cz = ((rect.z0 + rect.z1) * 0.5) as f32;
+        let sx = (rect.x1 - rect.x0) as f32;
+        let sz = (rect.z1 - rect.z0) as f32;
+        if is_curb {
+            b.begin_prim(
+                MaterialAsset {
+                    name: format!("Curb_{i}"),
+                    base_color: [0.56, 0.56, 0.54, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.86,
+                    ..Default::default()
+                },
+                0.0,
+                true,
+            );
+            b.add_box(Vec3::new(cx, 0.075, cz), Vec3::new(sx, 0.15, sz));
+            b.end_prim();
+        } else {
+            b.begin_prim(
+                MaterialAsset {
+                    name: format!("HardProp_{i}"),
+                    base_color: [0.78, 0.24, 0.18, 1.0],
+                    metallic: 0.10,
+                    roughness: 0.65,
+                    ..Default::default()
+                },
+                0.0,
+                true,
+            );
+            b.add_box(Vec3::new(cx, 0.60, cz), Vec3::new(sx, 1.20, sz));
+            b.end_prim();
+        }
+    }
+
+    // 5. World walls (buildings / pit garages)
+    for (i, wall) in world.walls.iter().enumerate() {
+        let cx = ((wall.x0 + wall.x1) * 0.5) as f32;
+        let cz = ((wall.z0 + wall.z1) * 0.5) as f32;
+        let sx = (wall.x1 - wall.x0) as f32;
+        let sz = (wall.z1 - wall.z0) as f32;
+        b.begin_prim(
+            MaterialAsset {
+                name: format!("Wall_{i}"),
+                base_color: [0.34, 0.37, 0.42, 1.0],
+                metallic: 0.18,
+                roughness: 0.72,
+                ..Default::default()
+            },
+            0.0,
+            true,
+        );
+        b.add_box(Vec3::new(cx, 2.25, cz), Vec3::new(sx, 4.5, sz));
+        b.end_prim();
+    }
+
+    // 6. Road speed bumps
+    if !world.bumps.is_empty() {
+        b.begin_prim(
+            MaterialAsset {
+                name: String::from("World_Bumps"),
+                base_color: [0.90, 0.70, 0.14, 1.0],
+                metallic: 0.05,
+                roughness: 0.65,
+                ..Default::default()
+            },
+            0.0,
+            false,
+        );
+        for bump in &world.bumps {
+            let sx = if bump.d[0].abs() > bump.d[1].abs() {
+                0.9
+            } else {
+                (bump.hw * 2.0) as f32
+            };
+            let sz = if bump.d[0].abs() > bump.d[1].abs() {
+                (bump.hw * 2.0) as f32
+            } else {
+                0.9
+            };
+            b.add_box(
+                Vec3::new(bump.p[0] as f32, 0.04, bump.p[1] as f32),
+                Vec3::new(sx, 0.08, sz),
+            );
+        }
         b.end_prim();
     }
 
@@ -391,6 +663,7 @@ struct EnvBuilder {
     vertices: Vec<MeshVertex>,
     indices: Vec<u32>,
     prims: Vec<PackedPrimitive>,
+    cur_start_vert: u32,
     cur_start_idx: u32,
     cur_mat: MaterialAsset,
     cur_mode: f32,
@@ -400,6 +673,7 @@ struct EnvBuilder {
 
 impl EnvBuilder {
     fn begin_prim(&mut self, material: MaterialAsset, shader_mode: f32, cull_frustum: bool) {
+        self.cur_start_vert = self.vertices.len() as u32;
         self.cur_start_idx = self.indices.len() as u32;
         self.cur_mat = material;
         self.cur_mode = shader_mode;
@@ -409,8 +683,11 @@ impl EnvBuilder {
 
     fn end_prim(&mut self) {
         let count = (self.indices.len() as u32).saturating_sub(self.cur_start_idx);
+        let vcount = (self.vertices.len() as u32).saturating_sub(self.cur_start_vert);
         if count > 0 {
             self.prims.push(PackedPrimitive {
+                vertex_offset: self.cur_start_vert,
+                vertex_count: vcount,
                 index_offset: self.cur_start_idx,
                 index_count: count,
                 material: core::mem::take(&mut self.cur_mat),
@@ -486,6 +763,32 @@ impl EnvBuilder {
             let cb0 = self.push_vert(p_b0, Vec3::NEG_Y);
             let cb1 = self.push_vert(p_b1, Vec3::NEG_Y);
             self.indices.extend_from_slice(&[bot_c, cb0, cb1]);
+        }
+    }
+
+    fn add_sphere(&mut self, center: Vec3, radius: f32, lon_segs: u32, lat_segs: u32) {
+        let base = self.vertices.len() as u32;
+        for lat in 0..=lat_segs {
+            let v = lat as f32 / lat_segs as f32;
+            let theta = v * PI;
+            let (st, ct) = theta.sin_cos();
+            for lon in 0..=lon_segs {
+                let u = lon as f32 / lon_segs as f32;
+                let phi = u * TAU;
+                let (sp, cp) = phi.sin_cos();
+                let n = Vec3::new(st * cp, ct, st * sp);
+                self.push_vert(center + n * radius, n);
+            }
+        }
+        let stride = lon_segs + 1;
+        for lat in 0..lat_segs {
+            for lon in 0..lon_segs {
+                let i0 = base + lat * stride + lon;
+                let i1 = i0 + 1;
+                let i2 = i0 + stride;
+                let i3 = i2 + 1;
+                self.indices.extend_from_slice(&[i0, i2, i1, i1, i2, i3]);
+            }
         }
     }
 }

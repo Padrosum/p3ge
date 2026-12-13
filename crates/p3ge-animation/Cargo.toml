@@ -1,0 +1,14 @@
+[package]
+name = "p3ge-animation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "P3GE glTF keyframe evaluation, additive RiderAnimator (Ride + 7 layers), CPU vertex skinning, and CutscenePlayer"
+
+[dependencies]
+p3ge-assets.workspace = true
+p3ge-math.workspace = true
+p3ge-scene.workspace = true
+p3ge-vehicle.workspace = true

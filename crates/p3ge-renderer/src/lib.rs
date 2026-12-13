@@ -11,10 +11,12 @@ use bytemuck::{Pod, Zeroable};
 use p3ge_assets::MaterialAsset;
 use p3ge_math::{look_at_rh, perspective_rh_gl, perspective_rh_webgpu, Mat3, Mat4, Vec3};
 use p3ge_scene::{Frustum, SceneGraph};
-use scene_mesh::PackedPrimitive;
+use scene_mesh::{PackedPrimitive, UnitPrimSlices};
+#[cfg(target_arch = "wasm32")]
+use scene_mesh::{MeshVertex, PackedBuffer};
 
 /// Maximum number of per-draw slots in the persistent GPU uniform slab.
-pub const MAX_DRAWS: usize = 512;
+pub const MAX_DRAWS: usize = 1024;
 
 /// Per-frame GPU uniform block (176 bytes, 16-byte aligned).
 #[repr(C)]
@@ -74,6 +76,24 @@ impl DrawUniforms {
 pub enum DrawSource {
     Environment,
     Asset,
+    Primitives,
+}
+
+/// Built-in procedural primitive shape for dynamic articulated bodies and debug overlays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtraShape {
+    Box,
+    Sphere,
+}
+
+/// One dynamic extra draw instance rendered via the shared unit box/sphere geometry buffer.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtraDraw {
+    pub shape: ExtraShape,
+    pub model: Mat4,
+    pub color: [f32; 4],
+    pub roughness: f32,
+    pub emissive: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -134,12 +154,15 @@ impl SceneViewState {
     }
 }
 
-/// Builds the frustum-culled draw list & packed uniform slab for environment + GLB scene graph.
+/// Builds the frustum-culled draw list & packed uniform slab for environment + GLB scene graph + dynamic extras.
+#[allow(clippy::too_many_arguments)]
 pub fn collect_visible_draws(
     frustum: &Frustum,
     env_prims: &[PackedPrimitive],
     asset_meshes: Option<&[Vec<PackedPrimitive>]>,
     graph: Option<&SceneGraph>,
+    prim_slices: Option<UnitPrimSlices>,
+    extras: &[ExtraDraw],
     draws: &mut Vec<DrawItem>,
     slab: &mut Vec<DrawUniforms>,
 ) -> u32 {
@@ -147,7 +170,7 @@ pub fn collect_visible_draws(
     slab.clear();
     let mut culled = 0u32;
 
-    // 1. Static showcase environment draws
+    // 1. Static environment draws
     for prim in env_prims {
         if draws.len() >= MAX_DRAWS {
             break;
@@ -205,6 +228,32 @@ pub fn collect_visible_draws(
         }
     }
 
+    // 3. Dynamic procedural primitives (articulated Body mannequins, ragdolls, physics debug)
+    if let Some(slices) = prim_slices {
+        for ex in extras {
+            if draws.len() >= MAX_DRAWS {
+                break;
+            }
+            let (index_offset, index_count) = match ex.shape {
+                ExtraShape::Box => (slices.box_index_offset, slices.box_index_count),
+                ExtraShape::Sphere => (slices.sphere_index_offset, slices.sphere_index_count),
+            };
+            let mat = MaterialAsset {
+                base_color: ex.color,
+                roughness: ex.roughness,
+                emissive: ex.emissive,
+                ..Default::default()
+            };
+            draws.push(DrawItem {
+                source: DrawSource::Primitives,
+                index_offset,
+                index_count,
+                double_sided: false,
+            });
+            slab.push(DrawUniforms::from_transform_and_material(ex.model, &mat, 0.0));
+        }
+    }
+
     culled
 }
 
@@ -219,6 +268,7 @@ enum ActiveBackend {
 pub struct SceneRenderer {
     backend: ActiveBackend,
     env_prims: Vec<PackedPrimitive>,
+    prim_slices: UnitPrimSlices,
     asset_meshes: Option<Vec<Vec<PackedPrimitive>>>,
     draw_scratch: Vec<DrawItem>,
     slab_scratch: Vec<DrawUniforms>,
@@ -253,13 +303,31 @@ impl SceneRenderer {
             EnvironmentPreset::ShowcaseTurntable => scene_mesh::build_environment_buffer(),
             EnvironmentPreset::ProvingGround => scene_mesh::build_proving_ground_buffer(),
         };
+        Self::init_with_environment(canvas, width, height, env_buf).await
+    }
+
+    pub async fn init_with_environment(
+        canvas: web_sys::HtmlCanvasElement,
+        width: u32,
+        height: u32,
+        env_buf: PackedBuffer,
+    ) -> Result<Self, String> {
+        let (prim_buf, prim_slices) = scene_mesh::build_unit_primitives_buffer();
         let w = width.max(1);
         let h = height.max(1);
 
-        let backend = match webgpu_backend::WebGpuBackend::try_init(canvas.clone(), w, h, &env_buf).await {
+        let backend = match webgpu_backend::WebGpuBackend::try_init(
+            canvas.clone(),
+            w,
+            h,
+            &env_buf,
+            &prim_buf,
+        )
+        .await
+        {
             Ok(gpu) => ActiveBackend::WebGpu(gpu),
             Err(_) => {
-                let gl = webgl2_backend::WebGl2Backend::init(&canvas, w, h, &env_buf)?;
+                let gl = webgl2_backend::WebGl2Backend::init(&canvas, w, h, &env_buf, &prim_buf)?;
                 ActiveBackend::WebGl2(gl)
             }
         };
@@ -268,12 +336,22 @@ impl SceneRenderer {
         Ok(Self {
             backend,
             env_prims,
+            prim_slices,
             asset_meshes: None,
-            draw_scratch: Vec::with_capacity(128),
-            slab_scratch: Vec::with_capacity(128),
+            draw_scratch: Vec::with_capacity(256),
+            slab_scratch: Vec::with_capacity(256),
             width: w,
             height: h,
         })
+    }
+
+    /// Replaces the static environment geometry buffer on the GPU (e.g., when loading a new `world.json`).
+    pub fn set_environment(&mut self, env_buf: PackedBuffer) {
+        match &mut self.backend {
+            ActiveBackend::WebGpu(b) => b.upload_environment(&env_buf),
+            ActiveBackend::WebGl2(b) => b.upload_environment(&env_buf),
+        }
+        self.env_prims = env_buf.meshes.into_iter().next().unwrap_or_default();
     }
 
     /// Uploads a parsed GLB asset to the GPU, replacing any previously loaded asset.
@@ -284,6 +362,31 @@ impl SceneRenderer {
             ActiveBackend::WebGl2(b) => b.upload_asset(&packed),
         }
         self.asset_meshes = Some(packed.meshes);
+    }
+
+    /// Updates deformed vertices (e.g., CPU-skinned rider or dented car body) directly in the GPU asset VBO.
+    pub fn update_asset_primitive_vertices(
+        &mut self,
+        mesh_index: usize,
+        prim_index: usize,
+        verts: &[MeshVertex],
+    ) {
+        let Some(prim) = self
+            .asset_meshes
+            .as_ref()
+            .and_then(|m| m.get(mesh_index))
+            .and_then(|ps| ps.get(prim_index))
+        else {
+            return;
+        };
+        if verts.len() != prim.vertex_count as usize {
+            return;
+        }
+        let byte_offset = (prim.vertex_offset as usize) * core::mem::size_of::<MeshVertex>();
+        match &mut self.backend {
+            ActiveBackend::WebGpu(b) => b.update_asset_vertices(byte_offset as u64, verts),
+            ActiveBackend::WebGl2(b) => b.update_asset_vertices(byte_offset as i32, verts),
+        }
     }
 
     pub fn backend_info(&self) -> &BackendInfo {
@@ -308,6 +411,15 @@ impl SceneRenderer {
     }
 
     pub fn render(&mut self, view: &SceneViewState, graph: Option<&SceneGraph>) -> RenderStats {
+        self.render_with_extras(view, graph, &[])
+    }
+
+    pub fn render_with_extras(
+        &mut self,
+        view: &SceneViewState,
+        graph: Option<&SceneGraph>,
+        extras: &[ExtraDraw],
+    ) -> RenderStats {
         let (webgpu_z, is_srgb) = match &self.backend {
             ActiveBackend::WebGpu(b) => (true, b.is_srgb_surface()),
             ActiveBackend::WebGl2(_) => (false, false),
@@ -320,6 +432,8 @@ impl SceneRenderer {
             &self.env_prims,
             self.asset_meshes.as_deref(),
             graph,
+            Some(self.prim_slices),
+            extras,
             &mut self.draw_scratch,
             &mut self.slab_scratch,
         );
@@ -362,7 +476,8 @@ mod tests {
         let fr = Frustum::from_view_proj(vp, true);
         let mut draws = Vec::new();
         let mut slab = Vec::new();
-        let culled = collect_visible_draws(&fr, &env.meshes[0], None, None, &mut draws, &mut slab);
+        let culled =
+            collect_visible_draws(&fr, &env.meshes[0], None, None, None, &[], &mut draws, &mut slab);
         assert!(!draws.is_empty());
         assert_eq!(draws.len(), slab.len());
         // At least one pylon behind the camera (+5.4, +5.4) is culled from this camera angle

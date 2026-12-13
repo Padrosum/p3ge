@@ -13,7 +13,7 @@ pub use validator::{
 };
 
 use core::fmt;
-use p3ge_math::{Quat, Vec3};
+use p3ge_math::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Errors produced when loading a GLB asset.
@@ -91,6 +91,10 @@ pub struct PrimitiveAsset {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Per-vertex skin joint indices (`JOINTS_0`), empty for rigid meshes.
+    pub joints: Vec<[u16; 4]>,
+    /// Per-vertex skin joint weights (`WEIGHTS_0`), empty for rigid meshes.
+    pub weights: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     pub material_index: Option<usize>,
     pub bounds_min: Vec3,
@@ -100,6 +104,10 @@ pub struct PrimitiveAsset {
 impl PrimitiveAsset {
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    pub fn is_skinned(&self) -> bool {
+        !self.joints.is_empty() && self.joints.len() == self.positions.len()
     }
 }
 
@@ -124,11 +132,55 @@ pub struct NodeAsset {
     pub extras_json: Option<String>,
 }
 
-/// Skeletal skin metadata (for validation and Phase 4 skinning/ragdoll).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Skeletal skin data (joint node indices + inverse bind matrices for Phase 4 skinning/ragdoll).
+#[derive(Debug, Clone)]
 pub struct SkinAsset {
     pub name: String,
     pub joint_nodes: Vec<usize>,
+    pub inverse_bind_matrices: Vec<Mat4>,
+}
+
+/// Keyframe interpolation mode from glTF animation samplers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyInterpolation {
+    Step,
+    Linear,
+    CubicSpline,
+}
+
+/// Keyframe output values for one glTF animation channel.
+#[derive(Debug, Clone)]
+pub enum ChannelValues {
+    Translation(Vec<Vec3>),
+    Rotation(Vec<Quat>),
+    Scale(Vec<Vec3>),
+}
+
+/// Decoded glTF animation channel targeting one scene node transform property.
+#[derive(Debug, Clone)]
+pub struct AnimationChannel {
+    pub target_node: usize,
+    pub interpolation: KeyInterpolation,
+    pub times: Vec<f32>,
+    pub values: ChannelValues,
+}
+
+/// Complete decoded animation clip (e.g., `Ride`, `Steer_L`, `Lean_L`, `Wheelie`, cutscene tracks).
+#[derive(Debug, Clone)]
+pub struct AnimationClipAsset {
+    pub name: String,
+    pub duration_sec: f32,
+    pub channels: Vec<AnimationChannel>,
+}
+
+/// Embedded glTF camera metadata (used by `CutscenePlayer`).
+#[derive(Debug, Clone)]
+pub struct CameraAsset {
+    pub node_index: usize,
+    pub name: String,
+    pub fov_y_rad: f32,
+    pub znear: f32,
+    pub zfar: Option<f32>,
 }
 
 /// Animation clip summary metadata.
@@ -156,7 +208,7 @@ pub struct VehicleExtras {
     pub car: bool,
 }
 
-/// Complete parsed glTF/GLB asset ready for `p3ge-scene` and `p3ge-renderer`.
+/// Complete parsed glTF/GLB asset ready for `p3ge-scene`, `p3ge-animation`, and `p3ge-renderer`.
 #[derive(Debug, Clone)]
 pub struct LoadedGlb {
     pub name: String,
@@ -167,6 +219,8 @@ pub struct LoadedGlb {
     pub roots: Vec<usize>,
     pub skins: Vec<SkinAsset>,
     pub animations: Vec<AnimationClipMeta>,
+    pub animation_clips: Vec<AnimationClipAsset>,
+    pub cameras: Vec<CameraAsset>,
     pub vehicle_extras: Option<VehicleExtras>,
 }
 
@@ -312,6 +366,15 @@ pub fn load_glb_bytes(name: impl Into<String>, bytes: &[u8]) -> Result<LoadedGlb
                 None => vec![[0.0, 0.0]; positions.len()],
             };
 
+            let joints: Vec<[u16; 4]> = match reader.read_joints(0) {
+                Some(j_iter) => j_iter.into_u16().collect(),
+                None => Vec::new(),
+            };
+            let weights: Vec<[f32; 4]> = match reader.read_weights(0) {
+                Some(w_iter) => w_iter.into_f32().collect(),
+                None => Vec::new(),
+            };
+
             let (mut bmin, mut bmax) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
             for p in &positions {
                 let v = Vec3::from_array(*p);
@@ -323,6 +386,8 @@ pub fn load_glb_bytes(name: impl Into<String>, bytes: &[u8]) -> Result<LoadedGlb
                 positions,
                 normals,
                 uvs,
+                joints,
+                weights,
                 indices,
                 material_index: prim.material().index(),
                 bounds_min: bmin,
@@ -370,47 +435,119 @@ pub fn load_glb_bytes(name: impl Into<String>, bytes: &[u8]) -> Result<LoadedGlb
         return Err(AssetError::EmptyScene);
     }
 
-    // 5. Skins
+    // 5. Skins (with inverse bind matrices)
     let skins: Vec<SkinAsset> = gltf
         .skins()
-        .map(|sk| SkinAsset {
-            name: sk
-                .name()
-                .map(String::from)
-                .unwrap_or_else(|| format!("Skin_{}", sk.index())),
-            joint_nodes: sk.joints().map(|j| j.index()).collect(),
-        })
-        .collect();
-
-    // 6. Animations metadata
-    let animations: Vec<AnimationClipMeta> = gltf
-        .animations()
-        .map(|anim| {
-            let mut max_time = 0.0_f32;
-            let mut channels = 0usize;
-            for ch in anim.channels() {
-                channels += 1;
-                let reader = ch.reader(buffer_data);
-                if let Some(inputs) = reader.read_inputs() {
-                    for t in inputs {
-                        if t > max_time {
-                            max_time = t;
-                        }
-                    }
-                }
-            }
-            AnimationClipMeta {
-                name: anim
+        .map(|sk| {
+            let joint_nodes: Vec<usize> = sk.joints().map(|j| j.index()).collect();
+            let reader = sk.reader(buffer_data);
+            let inverse_bind_matrices: Vec<Mat4> = match reader.read_inverse_bind_matrices() {
+                Some(iter) => iter.map(|m| Mat4::from_cols_array_2d(&m)).collect(),
+                None => vec![Mat4::IDENTITY; joint_nodes.len()],
+            };
+            SkinAsset {
+                name: sk
                     .name()
                     .map(String::from)
-                    .unwrap_or_else(|| format!("Anim_{}", anim.index())),
-                channel_count: channels,
-                duration_sec: max_time,
+                    .unwrap_or_else(|| format!("Skin_{}", sk.index())),
+                joint_nodes,
+                inverse_bind_matrices,
             }
         })
         .collect();
 
-    // 7. Parse root P3GE / legacy PMG extras
+    // 6. Animations (both summary metadata and full decoded channels)
+    let mut animations = Vec::new();
+    let mut animation_clips = Vec::new();
+    for anim in gltf.animations() {
+        let clip_name = anim
+            .name()
+            .map(String::from)
+            .unwrap_or_else(|| format!("Anim_{}", anim.index()));
+        let mut max_time = 0.0_f32;
+        let mut channels = Vec::new();
+        let mut channel_count = 0usize;
+
+        for ch in anim.channels() {
+            channel_count += 1;
+            let reader = ch.reader(buffer_data);
+            let Some(inputs) = reader.read_inputs() else {
+                continue;
+            };
+            let times: Vec<f32> = inputs.collect();
+            for &t in &times {
+                if t > max_time {
+                    max_time = t;
+                }
+            }
+            let interpolation = match ch.sampler().interpolation() {
+                gltf::animation::Interpolation::Step => KeyInterpolation::Step,
+                gltf::animation::Interpolation::Linear => KeyInterpolation::Linear,
+                gltf::animation::Interpolation::CubicSpline => KeyInterpolation::CubicSpline,
+            };
+            let target_node = ch.target().node().index();
+            let Some(outputs) = reader.read_outputs() else {
+                continue;
+            };
+            let values = match outputs {
+                gltf::animation::util::ReadOutputs::Translations(it) => {
+                    ChannelValues::Translation(it.map(Vec3::from_array).collect())
+                }
+                gltf::animation::util::ReadOutputs::Rotations(rot) => ChannelValues::Rotation(
+                    rot.into_f32()
+                        .map(|r| Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize())
+                        .collect(),
+                ),
+                gltf::animation::util::ReadOutputs::Scales(it) => {
+                    ChannelValues::Scale(it.map(Vec3::from_array).collect())
+                }
+                gltf::animation::util::ReadOutputs::MorphTargetWeights(_) => continue,
+            };
+            channels.push(AnimationChannel {
+                target_node,
+                interpolation,
+                times,
+                values,
+            });
+        }
+
+        animations.push(AnimationClipMeta {
+            name: clip_name.clone(),
+            channel_count,
+            duration_sec: max_time,
+        });
+        animation_clips.push(AnimationClipAsset {
+            name: clip_name,
+            duration_sec: max_time,
+            channels,
+        });
+    }
+
+    // 7. Embedded cameras (for CutscenePlayer)
+    let mut cameras = Vec::new();
+    for node in gltf.nodes() {
+        if let Some(cam) = node.camera() {
+            let (fov_y_rad, znear, zfar) = match cam.projection() {
+                gltf::camera::Projection::Perspective(p) => (p.yfov(), p.znear(), p.zfar()),
+                gltf::camera::Projection::Orthographic(o) => {
+                    (50.0_f32.to_radians(), o.znear(), Some(o.zfar()))
+                }
+            };
+            cameras.push(CameraAsset {
+                node_index: node.index(),
+                name: cam
+                    .name()
+                    .or_else(|| node.name())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("Camera_{}", node.index())),
+                fov_y_rad,
+                znear,
+                zfar,
+            });
+        }
+    }
+
+    // 8. Parse root P3GE / legacy PMG extras
     let vehicle_extras = roots
         .iter()
         .filter_map(|&idx| nodes.get(idx))
@@ -425,6 +562,8 @@ pub fn load_glb_bytes(name: impl Into<String>, bytes: &[u8]) -> Result<LoadedGlb
         roots,
         skins,
         animations,
+        animation_clips,
+        cameras,
         vehicle_extras,
     })
 }

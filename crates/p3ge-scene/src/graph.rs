@@ -45,6 +45,9 @@ pub struct SceneNode {
     pub base_local: Transform,
     pub world: Mat4,
     pub mesh_index: Option<usize>,
+    pub skin_index: Option<usize>,
+    /// When true, world propagation ignores parent transforms (used by detached Ragdoll armature).
+    pub detached: bool,
     pub visible: bool,
 }
 
@@ -86,6 +89,8 @@ impl SceneGraph {
                     base_local: tr,
                     world: Mat4::IDENTITY,
                     mesh_index: n.mesh,
+                    skin_index: n.skin,
+                    detached: false,
                     visible: true,
                 }
             })
@@ -159,7 +164,12 @@ impl SceneGraph {
         let Some(node) = self.nodes.get_mut(id.0) else {
             return;
         };
-        let world = parent_world * node.local.to_mat4();
+        let base = if node.detached {
+            Mat4::IDENTITY
+        } else {
+            parent_world
+        };
+        let world = base * node.local.to_mat4();
         node.world = world;
         let children = node.children.clone();
         for child in children {

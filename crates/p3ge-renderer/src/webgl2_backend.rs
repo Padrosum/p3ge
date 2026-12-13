@@ -223,6 +223,7 @@ pub struct WebGl2Backend {
     pbr_prog: WebGlProgram,
     sky_vao: WebGlVertexArrayObject,
     env_gl: GlMeshBuf,
+    prim_gl: GlMeshBuf,
     asset_gl: Option<GlMeshBuf>,
     u_sky_inv_vp: Option<WebGlUniformLocation>,
     u_sky_cam: Option<WebGlUniformLocation>,
@@ -248,6 +249,7 @@ impl WebGl2Backend {
         width: u32,
         height: u32,
         env_buf: &PackedBuffer,
+        prim_buf: &PackedBuffer,
     ) -> Result<Self, String> {
         let opts = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&opts, &"antialias".into(), &true.into());
@@ -267,7 +269,8 @@ impl WebGl2Backend {
         let sky_vao = gl
             .create_vertex_array()
             .ok_or_else(|| String::from("create sky VAO failed"))?;
-        let env_gl = create_gl_mesh(&gl, env_buf)?;
+        let env_gl = create_gl_mesh(&gl, env_buf, Gl::STATIC_DRAW)?;
+        let prim_gl = create_gl_mesh(&gl, prim_buf, Gl::STATIC_DRAW)?;
 
         let u_sky_inv_vp = gl.get_uniform_location(&sky_prog, "u_inv_view_proj");
         let u_sky_cam = gl.get_uniform_location(&sky_prog, "u_camera_pos");
@@ -311,6 +314,7 @@ impl WebGl2Backend {
             pbr_prog,
             sky_vao,
             env_gl,
+            prim_gl,
             asset_gl: None,
             u_sky_inv_vp,
             u_sky_cam,
@@ -339,14 +343,35 @@ impl WebGl2Backend {
         &self.info
     }
 
+    pub fn upload_environment(&mut self, buf: &PackedBuffer) {
+        self.gl.delete_vertex_array(Some(&self.env_gl.vao));
+        self.gl.delete_buffer(Some(&self.env_gl.vbo));
+        self.gl.delete_buffer(Some(&self.env_gl.ibo));
+        if let Ok(new_buf) = create_gl_mesh(&self.gl, buf, Gl::STATIC_DRAW) {
+            self.env_gl = new_buf;
+        }
+    }
+
     pub fn upload_asset(&mut self, buf: &PackedBuffer) {
         if let Some(old) = self.asset_gl.take() {
             self.gl.delete_vertex_array(Some(&old.vao));
             self.gl.delete_buffer(Some(&old.vbo));
             self.gl.delete_buffer(Some(&old.ibo));
         }
-        if let Ok(new_buf) = create_gl_mesh(&self.gl, buf) {
+        if let Ok(new_buf) = create_gl_mesh(&self.gl, buf, Gl::DYNAMIC_DRAW) {
             self.asset_gl = Some(new_buf);
+        }
+    }
+
+    pub fn update_asset_vertices(&mut self, byte_offset: i32, verts: &[MeshVertex]) {
+        if let Some(asset) = &self.asset_gl {
+            self.gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&asset.vbo));
+            self.gl.buffer_sub_data_with_i32_and_u8_array(
+                Gl::ARRAY_BUFFER,
+                byte_offset,
+                bytemuck::cast_slice(verts),
+            );
+            self.gl.bind_buffer(Gl::ARRAY_BUFFER, None);
         }
     }
 
@@ -406,6 +431,7 @@ impl WebGl2Backend {
             };
             let vao = match item.source {
                 DrawSource::Environment => &self.env_gl.vao,
+                DrawSource::Primitives => &self.prim_gl.vao,
                 DrawSource::Asset => match &self.asset_gl {
                     Some(a) => &a.vao,
                     None => continue,
@@ -452,7 +478,7 @@ impl WebGl2Backend {
     }
 }
 
-fn create_gl_mesh(gl: &Gl, buf: &PackedBuffer) -> Result<GlMeshBuf, String> {
+fn create_gl_mesh(gl: &Gl, buf: &PackedBuffer, vbo_usage: u32) -> Result<GlMeshBuf, String> {
     let vao = gl
         .create_vertex_array()
         .ok_or_else(|| String::from("create VAO failed"))?;
@@ -468,7 +494,7 @@ fn create_gl_mesh(gl: &Gl, buf: &PackedBuffer) -> Result<GlMeshBuf, String> {
     gl.buffer_data_with_u8_array(
         Gl::ARRAY_BUFFER,
         bytemuck::cast_slice(&buf.vertices),
-        Gl::STATIC_DRAW,
+        vbo_usage,
     );
 
     gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&ibo));

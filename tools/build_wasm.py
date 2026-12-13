@@ -15,6 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIRS = [
     os.path.join(ROOT, "examples", "scene", "pkg"),
     os.path.join(ROOT, "examples", "vehicle", "pkg"),
+    os.path.join(ROOT, "examples", "world", "pkg"),
 ]
 
 

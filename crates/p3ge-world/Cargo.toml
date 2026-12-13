@@ -1,0 +1,13 @@
+[package]
+name = "p3ge-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "P3GE world.json and track.json compatibility, RectGrid spatial hash, exact tgrid terrain, ribbons, pads, and world collisions"
+
+[dependencies]
+p3ge-math.workspace = true
+serde.workspace = true
+serde_json.workspace = true
