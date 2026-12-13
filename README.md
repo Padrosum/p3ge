@@ -2,7 +2,9 @@
 
 Tarayıcıda ve mobilde **derleme/paketleyici olmadan** çalışan, `three.js` + kodla üretilen **Blender** varlık hattına dayalı açık kaynaklı 3B web oyun motoru.
 
-Maganda Motoriçe (PMG) projesinden bağımsız, yeniden kullanılabilir altyapı olarak ayrıştırılmıştır.
+Maganda Motoriçe (PMG) projesinden bağımsız, yeniden kullanılabilir altyapı olarak ayrıştırılmıştır. Bu motorla yapılan oyun: [Maganda Motoriçe](https://motoricem.org/).
+
+[![Bir kahve ısmarla](https://img.shields.io/badge/Bir%20kahve%20%C4%B1smarla-buymeacoffee.com%2Fpadrosum-ffd400?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/padrosum)
 
 ## Öne çıkanlar
 
@@ -68,6 +70,10 @@ python3 tools/smoke.py
 ```
 
 Masaüstünde Chopper ve ATV otopilot sürüşünü, prosedürel dokuları, vitrin kamerasını ve dik mobil ekranda otomatik yatay döndürmeyi başsız Chrome (SwiftShader) üzerinden test eder; iş bitince geçici sunucuyu kapatır.
+
+## Destek
+
+P3GE ücretsiz ve açık kaynak. İşine yaradıysa geliştiriciye bir kahve ısmarlayabilirsin: https://buymeacoffee.com/padrosum
 
 ## Lisans
 
