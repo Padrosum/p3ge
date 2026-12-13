@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#111214" />
+    <title>P3GE — Sürüş Örneği</title>
+    <link rel="stylesheet" href="../../engine/ui/p3ge.css" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body data-steer="drag">
+    <div id="app">
+      <canvas id="view" class="p3-view"></canvas>
+
+      <div id="hud">
+        <div class="dash">
+          <div id="revbar" aria-hidden="true"><i></i></div>
+          <div class="dash-row">
+            <div class="speed"><span id="kmh">0</span><small>km/s</small></div>
+            <div id="gear" aria-label="Vites">N</div>
+          </div>
+          <div class="meta"><span id="veh-label">Chopper</span> · <span id="fps">-- fps</span></div>
+        </div>
+
+        <div class="toolbar">
+          <button id="btn-veh" type="button" title="Araç değiştir (V)">Chopper ↔ ATV</button>
+          <button id="btn-cam" type="button" title="Kamera kipi (C)">Takip</button>
+          <button id="btn-auto" type="button" title="Otopilot (P)">Otopilot</button>
+          <button id="btn-reset" type="button" title="Başa al (R)">Sıfırla</button>
+        </div>
+
+        <canvas id="minimap" width="144" height="144"></canvas>
+
+        <div class="keys-hint">
+          <kbd>W/A/S/D</kbd> sür · <kbd>Boşluk</kbd> ön kaldır · <kbd>V</kbd> araç · <kbd>C</kbd> kamera · <kbd>P</kbd> otopilot · <kbd>R</kbd> sıfırla
+        </div>
+      </div>
+
+      <div id="loading">P3GE yükleniyor…</div>
+    </div>
+
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "../../vendor/three/build/three.module.js",
+          "three/addons/": "../../vendor/three/addons/",
+          "p3ge": "../../engine/index.js"
+        }
+      }
+    </script>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

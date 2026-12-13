@@ -1,0 +1,64 @@
+/* p3ge temel stili: kapsayıcı (#app), yatay zorlama, dokunmatik kontroller.
+   Oyunun kendi arayüz stili bunun üstüne yazılır; renkler değişkenlerdendir.
+   Dokunmatik ölçüler oyun düzlemine göredir (--vw/--vh orient.js yazar). */
+:root {
+  --vw: 1vw;
+  --vh: 1vh;
+  --p3-fg: #eef0f6;
+  --p3-dim: #b9b6ad;
+  --p3-accent: #ffd400;
+  --p3-alert: #ff4d5e;
+  --p3-glass: rgba(14, 14, 16, 0.78);
+  --p3-line: rgba(238, 240, 246, 0.22);
+  --pad-x: max(18px, env(safe-area-inset-left));
+  --pad-r: max(18px, env(safe-area-inset-right));
+  --pad-t: max(14px, env(safe-area-inset-top));
+  --pad-b: max(14px, env(safe-area-inset-bottom));
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #111214; overscroll-behavior: none; }
+body { color: var(--p3-fg); touch-action: none; user-select: none; -webkit-user-select: none;
+  font-family: system-ui, sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+[hidden] { display: none !important; }
+
+/* Dik telefonda yatay oyun: #app 90° döner (boyutları orient.js verir).
+   İçerideki position: fixed öğeler dönen kaba göre yerleşir. */
+#app { position: fixed; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; }
+#app > canvas.p3-view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+body.rot #app { transform-origin: 0 0; transform: rotate(90deg) translateY(-100%); }
+body.rot { --pad-x: max(18px, env(safe-area-inset-top)); --pad-r: max(18px, env(safe-area-inset-bottom));
+  --pad-t: max(14px, env(safe-area-inset-right)); --pad-b: max(14px, env(safe-area-inset-left)); }
+body.rot.flip #app { transform: rotate(-90deg) translateX(-100%); }
+body.rot.flip { --pad-x: max(18px, env(safe-area-inset-bottom)); --pad-r: max(18px, env(safe-area-inset-top));
+  --pad-t: max(14px, env(safe-area-inset-left)); --pad-b: max(14px, env(safe-area-inset-right)); }
+
+/* ---------------- Dokunmatik kontroller (ui/touch-controls.js) ---------------- */
+.p3-touch { position: absolute; inset: 0; pointer-events: none; }
+.p3-touch > * { pointer-events: auto; }
+.p3-touch svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+#steer-zone { position: absolute; left: 0; bottom: 0; width: calc(50 * var(--vw)); height: calc(72 * var(--vh)); }
+#steer-knob { position: absolute; width: 84px; height: 84px; margin: -42px 0 0 -42px; border-radius: 50%;
+  border: 2px solid rgba(238, 240, 246, 0.55); background: var(--p3-glass);
+  transform: translateX(var(--dx, 0px)); opacity: 0; transition: opacity 0.2s; }
+#steer-zone.active #steer-knob { opacity: 1; transition: none; }
+.p3-touch .hint { position: absolute; left: var(--pad-x); bottom: calc(var(--pad-b) + 6px); font-size: 16px; color: var(--p3-dim); opacity: 0.8; }
+#steer-zone.active .hint { opacity: 0; }
+.p3-steer-buttons { position: absolute; left: var(--pad-x); bottom: var(--pad-b); display: flex; gap: 12px; }
+.p3-steer-buttons button { width: 92px; height: 92px; padding: 26px; border-radius: 4px; border: 2px solid var(--p3-line); background: var(--p3-glass); }
+.p3-steer-buttons button.on { background: rgba(238, 240, 246, 0.28); }
+body[data-steer="drag"] .p3-steer-buttons, body[data-steer="tilt"] .p3-steer-buttons,
+body[data-steer="buttons"] #steer-zone, body[data-steer="tilt"] #steer-zone { display: none; }
+.p3-pedals { position: absolute; right: var(--pad-r); bottom: var(--pad-b); display: flex; gap: 12px; align-items: flex-end; }
+.p3-pedals button { border: 2px solid var(--p3-line); background: var(--p3-glass); border-radius: 4px; }
+#brake { width: 86px; height: 86px; font-size: 21px; }
+#brake.on { background: rgba(255, 77, 94, 0.45); border-color: var(--p3-alert); }
+#gas { position: relative; width: 118px; height: 156px; font-size: 28px; font-weight: 600; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+#gas small { font-size: 13px; font-weight: 500; color: var(--p3-dim); line-height: 1.1; padding: 0 10px; }
+#gas.on { border-color: var(--p3-accent); background: rgba(255, 212, 0, 0.28); }
+#gas.on small { color: var(--p3-fg); }
+#gas .lift-meter { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--lift, 0) * 100%);
+  background: linear-gradient(to top, rgba(255, 212, 0, 0.55), rgba(255, 212, 0, 0.15)); }
+#gas .lbl, #gas small { position: relative; }

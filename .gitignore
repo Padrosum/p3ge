@@ -1,0 +1,7 @@
+node_modules/
+dist/
+renders/
+__pycache__/
+*.blend
+*.blend1
+tools/log.txt
