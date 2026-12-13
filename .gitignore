@@ -5,3 +5,5 @@ __pycache__/
 *.blend
 *.blend1
 tools/log.txt
+/target/
+examples/*/pkg/

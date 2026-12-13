@@ -20,6 +20,7 @@ LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log.txt")
 class Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
                       ".js": "text/javascript", ".glb": "model/gltf-binary",
+                      ".wasm": "application/wasm", ".wgsl": "text/plain; charset=utf-8",
                       ".webmanifest": "application/manifest+json"}
 
     def end_headers(self):

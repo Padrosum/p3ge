@@ -1,0 +1,28 @@
+[package]
+name = "p3ge-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WebGPU (wgpu + WGSL) primary renderer with MIT-pure WebGL2 fallback for P3GE"
+
+[dependencies]
+p3ge-math.workspace = true
+bytemuck.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu.workspace = true
+wasm-bindgen.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = [
+    "HtmlCanvasElement",
+    "WebGl2RenderingContext",
+    "WebGlBuffer",
+    "WebGlProgram",
+    "WebGlShader",
+    "WebGlUniformLocation",
+    "WebGlVertexArrayObject",
+    "Window",
+    "Navigator",
+] }

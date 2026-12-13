@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>P3GE Rust Runtime — Milestone 1 Scene</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main id="viewport-shell">
+    <canvas id="p3ge-canvas" aria-label="P3GE 3D Viewport"></canvas>
+
+    <header class="bar top-bar" aria-label="Engine Identity">
+      <div class="brand">
+        <span class="badge">P3GE</span>
+        <span class="title">Rust + WASM Runtime</span>
+        <span id="stat-state" class="state booting">INIT</span>
+      </div>
+      <div class="controls">
+        <button id="btn-pause" type="button">Pause</button>
+        <button id="btn-step" type="button">Step 1/60s</button>
+        <button id="btn-reset" type="button">Reset Cam</button>
+      </div>
+    </header>
+
+    <section class="bar bottom-bar" aria-label="Runtime Status">
+      <dl class="metrics">
+        <div><dt>Backend</dt><dd id="stat-backend">—</dd></div>
+        <div><dt>Adapter</dt><dd id="stat-adapter">—</dd></div>
+        <div><dt>Surface</dt><dd id="stat-surface">—</dd></div>
+        <div><dt>Viewport</dt><dd id="stat-res">—</dd></div>
+        <div><dt>FPS</dt><dd id="stat-fps">—</dd></div>
+        <div><dt>Frame / Sim</dt><dd id="stat-ms">—</dd></div>
+        <div><dt>Fixed Steps</dt><dd id="stat-steps">—</dd></div>
+        <div><dt>Draws / Tris</dt><dd id="stat-geom">—</dd></div>
+        <div><dt>WASM Heap</dt><dd id="stat-mem">—</dd></div>
+      </dl>
+      <p class="hint">Drag to orbit · Scroll to zoom · Space pause · R reset</p>
+    </section>
+
+    <div id="error-banner" hidden role="alert"></div>
+  </main>
+
+  <script type="module" src="./boot.js"></script>
+</body>
+</html>

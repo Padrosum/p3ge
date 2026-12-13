@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Automated strict-MIT transitive dependency license auditor for P3GE.
+
+Audits the resolved Cargo dependency graph for both wasm32-unknown-unknown and
+host targets, enforcing docs/architecture/LICENSE_POLICY.md:
+  - Every resolved third-party crate must be satisfied by {MIT, Zlib, Unicode-3.0}.
+  - Apache-2.0-only and all copyleft (GPL/AGPL/LGPL/MPL) crates fail the check.
+  - Generates or verifies THIRD_PARTY_LICENSES.md.
+
+Usage:
+  python3 tools/audit_licenses.py            # audit + verify THIRD_PARTY_LICENSES.md
+  python3 tools/audit_licenses.py --write    # audit + write/update THIRD_PARTY_LICENSES.md
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT_PATH = os.path.join(ROOT, "THIRD_PARTY_LICENSES.md")
+
+# Allowed single SPDX identifiers (see docs/architecture/LICENSE_POLICY.md).
+# Apache-2.0 is intentionally NOT in this set: dual-licensed "MIT OR Apache-2.0"
+# passes via the MIT branch, while Apache-2.0-only fails strictly.
+ALLOWED_IDS = {"MIT", "Zlib", "Unicode-3.0"}
+
+# Targets checked by the workspace audit
+TARGETS = ["wasm32-unknown-unknown", "x86_64-unknown-linux-gnu"]
+
+
+def tokenize_spdx(expr):
+    # Normalize legacy slash syntax (e.g. "Apache-2.0/MIT" -> "Apache-2.0 OR MIT")
+    norm = re.sub(r"\s*/\s*", " OR ", expr.strip())
+    return re.findall(r"\(|\)|AND|OR|WITH|[A-Za-z0-9.+-]+", norm)
+
+
+class SpdxParser:
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self):
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def eat(self, expected=None):
+        tok = self.peek()
+        if expected and tok != expected:
+            raise ValueError(f"Expected {expected}, got {tok}")
+        self.pos += 1
+        return tok
+
+    def parse_or(self):
+        val = self.parse_and()
+        while self.peek() == "OR":
+            self.eat("OR")
+            rhs = self.parse_and()
+            val = val or rhs
+        return val
+
+    def parse_and(self):
+        val = self.parse_atom()
+        while self.peek() == "AND":
+            self.eat("AND")
+            rhs = self.parse_atom()
+            val = val and rhs
+        return val
+
+    def parse_atom(self):
+        tok = self.peek()
+        if tok == "(":
+            self.eat("(")
+            val = self.parse_or()
+            self.eat(")")
+            return val
+        ident = self.eat()
+        if self.peek() == "WITH":
+            self.eat("WITH")
+            _exc = self.eat()
+            return False
+        return ident in ALLOWED_IDS
+
+
+def spdx_allowed(expr):
+    if not expr:
+        return False
+    tokens = tokenize_spdx(expr)
+    if not tokens:
+        return False
+    parser = SpdxParser(tokens)
+    ok = parser.parse_or()
+    if parser.pos != len(tokens):
+        return False
+    return ok
+
+
+def collect_target(triple):
+    # Use `cargo tree --edges normal,build` so we inspect the EXACT compiled crate graph
+    # for `triple` (matching `cargo build` and `cargo-deny`, excluding uncompiled cfg/dev deps).
+    tree_cmd = [
+        "cargo",
+        "tree",
+        "--target",
+        triple,
+        "--edges",
+        "normal,build",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+    ]
+    tr = subprocess.run(tree_cmd, cwd=ROOT, capture_output=True, text=True)
+    if tr.returncode != 0:
+        raise RuntimeError(f"cargo tree failed for {triple}:\n{tr.stderr}")
+
+    active_pairs = set()
+    for line in tr.stdout.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        # Lines look like: "wgpu v31.0.1" or "p3ge-core v0.1.0 (/path)" or "proc-macro2 v1.0.107 (proc-macro)"
+        parts = s.split()
+        if len(parts) >= 2 and parts[1].startswith("v"):
+            active_pairs.add((parts[0], parts[1][1:]))
+
+    meta_cmd = ["cargo", "metadata", "--format-version", "1"]
+    mr = subprocess.run(meta_cmd, cwd=ROOT, capture_output=True, text=True)
+    if mr.returncode != 0:
+        raise RuntimeError(f"cargo metadata failed:\n{mr.stderr}")
+    meta = json.loads(mr.stdout)
+    workspace_ids = set(meta["workspace_members"])
+
+    third_party = {}
+    for p in meta["packages"]:
+        if p["id"] in workspace_ids:
+            continue
+        key = (p["name"], p["version"])
+        if key not in active_pairs:
+            continue
+        third_party[key] = {
+            "name": p["name"],
+            "version": p["version"],
+            "license": p.get("license") or "",
+            "license_file": p.get("license_file") or "",
+            "repository": p.get("repository") or "",
+            "targets": {triple},
+        }
+    return third_party
+
+
+def render_markdown(entries):
+    lines = [
+        "# Third-Party Licenses — P3GE",
+        "",
+        "This file is automatically generated and verified by `tools/audit_licenses.py`",
+        "against `Cargo.lock` and `docs/architecture/LICENSE_POLICY.md`.",
+        "",
+        "P3GE elects the **MIT** license option for all dual- or multi-licensed crates.",
+        "Zero `Apache-2.0`-only and zero copyleft (`GPL`/`AGPL`/`LGPL`/`MPL`) crates",
+        "are permitted in the P3GE Rust dependency graph.",
+        "",
+        "## Rust Crates (Direct & Transitive — `wasm32-unknown-unknown` & Host)",
+        "",
+        "| Crate | Version | SPDX License | Targets | Repository |",
+        "|---|---:|---|---|---|",
+    ]
+    for e in sorted(entries.values(), key=lambda x: (x["name"], x["version"])):
+        targets = ", ".join(sorted(e["targets"]))
+        repo = e["repository"] or "-"
+        lines.append(f"| `{e['name']}` | `{e['version']}` | `{e['license']}` | `{targets}` | {repo} |")
+
+    lines.extend([
+        "",
+        "## Existing Repository Assets & Legacy Components",
+        "",
+        "| Component | Location | License | Runtime Status |",
+        "|---|---|---|---|",
+        "| Three.js r187 | `vendor/three/` | `MIT` | Legacy JS engine only (not linked into Rust/WASM) |",
+        "| Draco Decoder | `vendor/three/addons/libs/draco/` | `Apache-2.0` | Legacy JS engine only — **excluded from MIT Rust runtime** |",
+        "| Barlow Condensed Font | `examples/drive/fonts/` | `SIL OFL 1.1` (`OFL.txt`) | Legacy drive demo UI font |",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def main():
+    write_mode = "--write" in sys.argv
+    merged = {}
+    for triple in TARGETS:
+        tp = collect_target(triple)
+        for k, v in tp.items():
+            if k in merged:
+                merged[k]["targets"].update(v["targets"])
+            else:
+                merged[k] = v
+
+    violations = []
+    for e in sorted(merged.values(), key=lambda x: (x["name"], x["version"])):
+        if not spdx_allowed(e["license"]):
+            violations.append(e)
+
+    print(f"Audited {len(merged)} third-party crates across {', '.join(TARGETS)}.")
+    if violations:
+        print("LICENSE POLICY VIOLATIONS FOUND:", file=sys.stderr)
+        for v in violations:
+            print(
+                f"  FAIL: {v['name']}@{v['version']} -> license={v['license']!r} targets={sorted(v['targets'])}",
+                file=sys.stderr,
+            )
+        return 1
+
+    md = render_markdown(merged)
+    if write_mode:
+        with open(OUT_PATH, "w", encoding="utf-8") as f:
+            f.write(md)
+        print(f"PASS: 0 violations. Wrote {OUT_PATH}")
+        return 0
+
+    if not os.path.exists(OUT_PATH):
+        print(f"FAIL: {OUT_PATH} does not exist. Run with --write.", file=sys.stderr)
+        return 1
+    with open(OUT_PATH, "r", encoding="utf-8") as f:
+        existing = f.read()
+    if existing != md:
+        print(f"FAIL: {OUT_PATH} is out of date. Run: python3 tools/audit_licenses.py --write", file=sys.stderr)
+        return 1
+
+    print("PASS: 0 license violations; THIRD_PARTY_LICENSES.md is up to date.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

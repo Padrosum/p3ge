@@ -1,0 +1,10 @@
+[package]
+name = "p3ge-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core fixed-timestep simulation clock, deterministic RNG, and runtime telemetry for P3GE"
+
+[dependencies]

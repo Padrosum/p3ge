@@ -1,0 +1,37 @@
+# cargo-deny configuration for P3GE (Strict MIT Policy)
+# See docs/architecture/LICENSE_POLICY.md for full rationale.
+
+[graph]
+targets = [
+    { triple = "wasm32-unknown-unknown" },
+    { triple = "x86_64-unknown-linux-gnu" },
+]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+ignore = []
+
+[licenses]
+version = 2
+# Strict MIT policy: MIT is required; Zlib is permitted for hashbrown->foldhash;
+# Unicode-3.0 is permitted only for build-time proc-macro unicode-ident data tables.
+# Apache-2.0 alone and all GPL/AGPL/LGPL/MPL licenses are explicitly NOT allowed.
+allow = [
+    "MIT",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/p3ge-core",
+    "crates/p3ge-math",
+    "crates/p3ge-renderer",
+    "crates/p3ge-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Padrosum/p3ge"
+authors = ["Adrian Padros"]
+
+[workspace.dependencies]
+p3ge-core = { path = "crates/p3ge-core" }
+p3ge-math = { path = "crates/p3ge-math" }
+p3ge-renderer = { path = "crates/p3ge-renderer" }
+
+glam = "0.34.3"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+
+# Web-only dependencies (strict MIT transitive audit verified on wasm32-unknown-unknown)
+# NOTE: wgpu uses ONLY ["std", "webgpu", "wgsl"] so wgpu-core/naga/codespan-reporting (Apache-2.0 only) is excluded.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "webgpu", "wgsl"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+js-sys = "0.3.107"
+web-sys = "0.3.107"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
