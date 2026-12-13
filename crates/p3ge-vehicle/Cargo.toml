@@ -1,0 +1,18 @@
+[package]
+name = "p3ge-vehicle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Vehicle physics engine for P3GE (Legacy compatibility model + DynamicSim tire/suspension/airborne model)"
+
+[dependencies]
+p3ge-assets.workspace = true
+p3ge-core.workspace = true
+p3ge-math.workspace = true
+p3ge-scene.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

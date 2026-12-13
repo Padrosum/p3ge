@@ -114,9 +114,9 @@ impl SceneViewState {
     pub fn build_frame_uniforms(&self, webgpu_depth: bool, is_srgb_surface: bool) -> (FrameUniforms, Mat4) {
         let view = look_at_rh(self.eye, self.target, Vec3::Y);
         let proj = if webgpu_depth {
-            perspective_rh_webgpu(self.fov_y_rad, self.aspect, 0.08, 300.0)
+            perspective_rh_webgpu(self.fov_y_rad, self.aspect, 0.08, 450.0)
         } else {
-            perspective_rh_gl(self.fov_y_rad, self.aspect, 0.08, 300.0)
+            perspective_rh_gl(self.fov_y_rad, self.aspect, 0.08, 450.0)
         };
         let vp = proj * view;
         let inv_vp = vp.inverse();
@@ -226,6 +226,13 @@ pub struct SceneRenderer {
     height: u32,
 }
 
+/// Selects the built-in static environment mesh for [`SceneRenderer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentPreset {
+    ShowcaseTurntable,
+    ProvingGround,
+}
+
 #[cfg(target_arch = "wasm32")]
 impl SceneRenderer {
     pub async fn init(
@@ -233,7 +240,19 @@ impl SceneRenderer {
         width: u32,
         height: u32,
     ) -> Result<Self, String> {
-        let env_buf = scene_mesh::build_environment_buffer();
+        Self::init_with_preset(canvas, width, height, EnvironmentPreset::ShowcaseTurntable).await
+    }
+
+    pub async fn init_with_preset(
+        canvas: web_sys::HtmlCanvasElement,
+        width: u32,
+        height: u32,
+        preset: EnvironmentPreset,
+    ) -> Result<Self, String> {
+        let env_buf = match preset {
+            EnvironmentPreset::ShowcaseTurntable => scene_mesh::build_environment_buffer(),
+            EnvironmentPreset::ProvingGround => scene_mesh::build_proving_ground_buffer(),
+        };
         let w = width.max(1);
         let h = height.max(1);
 

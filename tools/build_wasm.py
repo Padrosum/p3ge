@@ -7,11 +7,15 @@ Usage:
 """
 import gzip
 import os
+import shutil
 import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_DIR = os.path.join(ROOT, "examples", "scene", "pkg")
+OUT_DIRS = [
+    os.path.join(ROOT, "examples", "scene", "pkg"),
+    os.path.join(ROOT, "examples", "vehicle", "pkg"),
+]
 
 
 def run(cmd):
@@ -38,22 +42,27 @@ def main():
     run(cargo_cmd)
 
     wasm_path = os.path.join(ROOT, "target", "wasm32-unknown-unknown", profile, "p3ge_web.wasm")
-    os.makedirs(OUT_DIR, exist_ok=True)
+    primary_dir = OUT_DIRS[0]
+    os.makedirs(primary_dir, exist_ok=True)
     run([
         "wasm-bindgen",
         "--target",
         "web",
         "--no-typescript",
         "--out-dir",
-        OUT_DIR,
+        primary_dir,
         wasm_path,
     ])
+    for extra in OUT_DIRS[1:]:
+        if os.path.exists(extra):
+            shutil.rmtree(extra)
+        shutil.copytree(primary_dir, extra)
 
-    bg_wasm = os.path.join(OUT_DIR, "p3ge_web_bg.wasm")
+    bg_wasm = os.path.join(primary_dir, "p3ge_web_bg.wasm")
     if os.path.exists(bg_wasm):
         raw = open(bg_wasm, "rb").read()
         gz = gzip.compress(raw, compresslevel=9)
-        print(f"WASM bundle: {len(raw) / 1024:.1f} KiB raw, {len(gz) / 1024:.1f} KiB gzip -> {OUT_DIR}")
+        print(f"WASM bundle: {len(raw) / 1024:.1f} KiB raw, {len(gz) / 1024:.1f} KiB gzip -> {len(OUT_DIRS)} example pkg dirs")
 
 
 if __name__ == "__main__":

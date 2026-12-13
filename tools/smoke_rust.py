@@ -110,13 +110,80 @@ def verify_session(browser, url, shot_dir, label):
     assert not errors, f"[{label}] console errors: {errors}"
 
     print(
-        f"PASS [{label}]: backend={s2['backend']!r} adapter={s2['adapter']!r} "
+        f"PASS [scene/{label}]: backend={s2['backend']!r} adapter={s2['adapter']!r} "
         f"chopper_tris={s1['triangles']} atv_tris={s2['triangles']} "
         f"draws={s2['drawCalls']} culled={s2['culledDraws']} "
         f"fps={s2['fps']:.1f} mem={s2['wasmMemoryBytes'] / (1024*1024):.2f}MiB errors=0",
         flush=True,
     )
     return s2
+
+
+def verify_vehicle_session(browser, url, shot_dir, label):
+    browser.call("Page.bringToFront")
+    browser.open(url)
+    browser.wait_for("window.p3geVehicle && window.p3geVehicle.status().ready === true", timeout=30)
+    browser.sleep(0.6)
+
+    # 1. LegacyCompat Chopper acceleration + lean + wheelie
+    browser.eval("window.p3geVehicle.setPaused(true)")
+    browser.eval("window.p3geVehicle.setInput({gas: 1.0, brake: 0, steer: 0.35, lift: 0})")
+    browser.eval("window.p3geVehicle.stepFixed(240)")
+    browser.sleep(0.2)
+    sv1 = browser.eval("window.p3geVehicle.status()")
+    assert sv1["kmh"] > 60.0, f"[{label}] chopper did not accelerate: {sv1}"
+    assert abs(sv1["leanDeg"]) > 5.0, f"[{label}] chopper did not lean: {sv1}"
+    assert sv1["gear"] >= 2, f"[{label}] chopper did not shift up: {sv1}"
+    if shot_dir:
+        os.makedirs(shot_dir, exist_ok=True)
+        browser.screenshot(os.path.join(shot_dir, f"{label}-04-vehicle-chopper-lean.png"))
+
+    # 2. Switch to DynamicSim + reset + drive over bumps & jump ramp
+    browser.eval("window.p3geVehicle.reset()")
+    assert browser.eval("window.p3geVehicle.setPhysicsModel('dynamic')") is True
+    browser.eval("window.p3geVehicle.setInput({gas: 1.0, brake: 0, steer: 0, lift: 0})")
+    max_y = 0.0
+    saw_air = False
+    air_shot_taken = False
+    for _ in range(36):
+        browser.eval("window.p3geVehicle.stepFixed(10)")
+        st = browser.eval("window.p3geVehicle.status()")
+        max_y = max(max_y, st["posY"])
+        if st["airborne"]:
+            saw_air = True
+            if shot_dir and not air_shot_taken and st["posY"] > 1.5:
+                browser.sleep(0.12)
+                browser.screenshot(os.path.join(shot_dir, f"{label}-05-vehicle-dynamic-jump.png"))
+                air_shot_taken = True
+    browser.sleep(0.2)
+    sv2 = browser.eval("window.p3geVehicle.status()")
+    assert max_y > 1.5, f"[{label}] DynamicSim did not climb ramp: max_y={max_y} st={sv2}"
+    assert saw_air, f"[{label}] DynamicSim did not launch airborne off ramp: max_y={max_y}"
+    if shot_dir and not air_shot_taken:
+        browser.screenshot(os.path.join(shot_dir, f"{label}-05-vehicle-dynamic-jump.png"))
+
+    # 3. Switch to ATV in DynamicSim + verify 4 wheel states
+    browser.eval("window.p3geVehicle.switchVehicle('atv')")
+    browser.eval("window.p3geVehicle.setInput({gas: 0.9, brake: 0, steer: -0.6, lift: 0})")
+    browser.eval("window.p3geVehicle.stepFixed(180)")
+    browser.sleep(0.25)
+    sv3 = browser.eval("window.p3geVehicle.status()")
+    assert sv3["quad"] is True and len(sv3["wheels"]) == 4, f"[{label}] ATV wheel telemetry mismatch: {sv3}"
+    assert sv3["kmh"] > 40.0, f"[{label}] ATV did not accelerate: {sv3}"
+    if shot_dir:
+        browser.screenshot(os.path.join(shot_dir, f"{label}-06-vehicle-atv-dynamic.png"))
+
+    browser.eval("window.p3geVehicle.clearInputOverride()")
+    browser.eval("window.p3geVehicle.setPaused(false)")
+
+    errors = [c for c in browser.console if c.startswith(("error:", "EXCEPTION:"))]
+    assert not errors, f"[vehicle/{label}] console errors: {errors}"
+    print(
+        f"PASS [vehicle/{label}]: backend={sv3['backend']!r} chopper_kmh={sv1['kmh']:.1f} "
+        f"lean={sv1['leanDeg']:.1f}deg ramp_max_y={max_y:.2f}m air={saw_air} "
+        f"atv_kmh={sv3['kmh']:.1f} wheels={len(sv3['wheels'])} errors=0",
+        flush=True,
+    )
 
 
 class WebGpuProbeBrowser(cdp.Browser):
@@ -164,7 +231,7 @@ class WebGpuProbeBrowser(cdp.Browser):
             mobile=False,
         )
         self.console = []
-        time.sleep(2.0)
+        time.sleep(2.5)
 
 
 def main():
@@ -174,15 +241,20 @@ def main():
 
     port = random.randint(18100, 18900)
     srv = start_server(port)
-    url = f"http://127.0.0.1:{port}/examples/scene/"
+    scene_url = f"http://127.0.0.1:{port}/examples/scene/"
+    vehicle_url = f"http://127.0.0.1:{port}/examples/vehicle/"
     try:
         with cdp.Browser(width=1280, height=720) as b:
-            verify_session(b, url, shot_dir, "webgl2")
+            verify_session(b, scene_url, shot_dir, "webgl2")
+        with cdp.Browser(width=1280, height=720) as b:
+            verify_vehicle_session(b, vehicle_url, shot_dir, "webgl2")
 
         with WebGpuProbeBrowser(width=1280, height=720) as b:
-            verify_session(b, url, shot_dir, "webgpu")
+            verify_session(b, scene_url, shot_dir, "webgpu")
+        with WebGpuProbeBrowser(width=1280, height=720) as b:
+            verify_vehicle_session(b, vehicle_url, shot_dir, "webgpu")
 
-        print("ALL RUST PHASE 2 BROWSER TESTS PASSED.")
+        print("ALL RUST PHASE 2 & PHASE 3 BROWSER TESTS PASSED.")
     finally:
         srv.terminate()
         try:

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>P3GE Rust Runtime — Phase 3 Vehicle Physics</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main id="viewport-shell">
+    <canvas id="p3ge-canvas" aria-label="P3GE Vehicle Viewport"></canvas>
+
+    <header class="bar top-bar" aria-label="Vehicle Controls">
+      <div class="brand">
+        <span class="badge">P3GE</span>
+        <span class="title">Vehicle Sandbox</span>
+        <span id="stat-state" class="state booting">INIT</span>
+      </div>
+      <div class="controls">
+        <div class="seg" role="group" aria-label="Vehicle">
+          <button id="btn-chopper" class="active" type="button">Chopper</button>
+          <button id="btn-atv" type="button">ATV 450</button>
+        </div>
+        <div class="seg" role="group" aria-label="Physics Model">
+          <button id="btn-phys-legacy" class="active" type="button">LegacyCompat</button>
+          <button id="btn-phys-dynamic" type="button">DynamicSim</button>
+        </div>
+        <div class="seg" role="group" aria-label="Camera Mode">
+          <button id="btn-cam-chase" class="active" type="button">Chase</button>
+          <button id="btn-cam-orbit" type="button">Orbit</button>
+          <button id="btn-cam-target" type="button">Target</button>
+        </div>
+        <button id="btn-reset" type="button">Reset (R)</button>
+      </div>
+    </header>
+
+    <aside class="cluster" aria-label="Driving Telemetry">
+      <div class="speed-row">
+        <span id="hud-kmh" class="kmh">0</span>
+        <div class="speed-meta">
+          <span class="unit">KM/H</span>
+          <span id="hud-gear" class="gear">1</span>
+        </div>
+      </div>
+      <div class="rpm-track"><div id="hud-rpm-fill" class="rpm-fill"></div></div>
+      <div class="sub-metrics">
+        <span>RPM <strong id="hud-rpm">850</strong></span>
+        <span>LEAN <strong id="hud-lean">0.0°</strong></span>
+        <span>PITCH <strong id="hud-pitch">0.0°</strong></span>
+        <span id="hud-flag" class="flag">GROUND</span>
+      </div>
+      <div id="hud-wheels" class="wheels" aria-label="Wheel Suspension"></div>
+    </aside>
+
+    <section class="bar bottom-bar" aria-label="Runtime Status">
+      <dl class="metrics">
+        <div><dt>Backend</dt><dd id="stat-backend">—</dd></div>
+        <div><dt>Physics</dt><dd id="stat-phys">—</dd></div>
+        <div><dt>FPS</dt><dd id="stat-fps">—</dd></div>
+        <div><dt>Steps</dt><dd id="stat-steps">—</dd></div>
+        <div><dt>Draws / Culled / Tris</dt><dd id="stat-geom">—</dd></div>
+        <div><dt>WASM Heap</dt><dd id="stat-mem">—</dd></div>
+      </dl>
+      <p class="hint">WASD / Arrows drive · Space wheelie · M physics · C camera · R reset</p>
+    </section>
+
+    <div id="error-banner" hidden role="alert"></div>
+  </main>
+
+  <script type="module" src="./boot.js"></script>
+</body>
+</html>

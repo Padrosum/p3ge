@@ -5,6 +5,7 @@ members = [
     "crates/p3ge-math",
     "crates/p3ge-assets",
     "crates/p3ge-scene",
+    "crates/p3ge-vehicle",
     "crates/p3ge-renderer",
     "crates/p3ge-web",
 ]
@@ -21,6 +22,7 @@ p3ge-core = { path = "crates/p3ge-core" }
 p3ge-math = { path = "crates/p3ge-math" }
 p3ge-assets = { path = "crates/p3ge-assets" }
 p3ge-scene = { path = "crates/p3ge-scene" }
+p3ge-vehicle = { path = "crates/p3ge-vehicle" }
 p3ge-renderer = { path = "crates/p3ge-renderer" }
 
 glam = "0.34.3"

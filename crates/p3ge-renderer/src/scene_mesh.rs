@@ -223,6 +223,169 @@ pub fn build_environment_buffer() -> PackedBuffer {
     }
 }
 
+/// Exact analytical height & surface query matching [`build_proving_ground_buffer`].
+///
+/// Features along the `-Z` test straight (`|x| <= 2.8`):
+/// - Double speed-bump washboard at `z in [-26, -18]` (`h = 0.22 m`)
+/// - Jump ramp at `z in [-62, -46]` rising smoothly to `2.1 m` with clean launch drop
+pub fn proving_ground_height_and_surface(x: f64, z: f64) -> (f64, f64, f64, f64) {
+    // 1. Speed-bump washboard (`z` in [-26, -18], `|x| <= 3.0`)
+    if x.abs() <= 3.0 && (-26.0..=-18.0).contains(&z) {
+        let u = (-18.0 - z) / 8.0; // [0..1]
+        let wave = (u * core::f64::consts::TAU * 2.0).sin().max(0.0);
+        let h = wave * 0.22;
+        let dh_dz = -(core::f64::consts::TAU * 2.0 / 8.0)
+            * (u * core::f64::consts::TAU * 2.0).cos()
+            * 0.22;
+        let grade = if wave > 0.0 { (-dh_dz).clamp(-0.35, 0.35) } else { 0.0 };
+        return (h, grade, 0.0, 1.0);
+    }
+
+    // 2. Jump ramp (`z` in [-62, -46], `|x| <= 2.8`), rising from y=0 at z=-46 to y=2.1 at z=-62
+    if x.abs() <= 2.8 && (-62.0..=-46.0).contains(&z) {
+        let u = (-46.0 - z) / 16.0; // 0 at ramp start, 1 at crest
+        let h = u * 2.1;
+        let grade = (2.1_f64 / 16.0).atan().sin();
+        return (h, grade, 0.0, 1.0);
+    }
+
+    // Off-road strip outside `|x| > 18m` has higher roughness & lower grip
+    if x.abs() > 18.0 {
+        return (0.0, 0.0, 0.85, 0.72);
+    }
+    (0.0, 0.0, 0.0, 1.0)
+}
+
+/// Builds the drivable Phase 3 proving ground (320m asphalt pad, jump ramp, speed bumps, slalom pylons).
+pub fn build_proving_ground_buffer() -> PackedBuffer {
+    let mut b = EnvBuilder::default();
+
+    // 1. Wide 320m x 320m asphalt proving ground (mode = 2.0)
+    b.begin_prim(
+        MaterialAsset {
+            name: String::from("Proving_Asphalt"),
+            base_color: [0.13, 0.14, 0.16, 1.0],
+            metallic: 0.0,
+            roughness: 0.85,
+            ..Default::default()
+        },
+        2.0,
+        false,
+    );
+    b.add_quad(
+        Vec3::new(-160.0, 0.0, -160.0),
+        Vec3::new(-160.0, 0.0, 160.0),
+        Vec3::new(160.0, 0.0, 160.0),
+        Vec3::new(160.0, 0.0, -160.0),
+        Vec3::Y,
+    );
+    b.end_prim();
+
+    // 2. Jump ramp geometry matching proving_ground_height_and_surface (`z = -46..-62`, `x = -2.8..2.8`, `h = 2.1m`)
+    b.begin_prim(
+        MaterialAsset {
+            name: String::from("Jump_Ramp_Deck"),
+            base_color: [0.82, 0.48, 0.12, 1.0],
+            metallic: 0.15,
+            roughness: 0.55,
+            ..Default::default()
+        },
+        0.0,
+        true,
+    );
+    let r_n = Vec3::new(0.0, 16.0, 2.1).normalize();
+    // Sloped deck (+Y/+Z normal)
+    b.add_quad(
+        Vec3::new(-2.8, 2.1, -62.0),
+        Vec3::new(-2.8, 0.0, -46.0),
+        Vec3::new(2.8, 0.0, -46.0),
+        Vec3::new(2.8, 2.1, -62.0),
+        r_n,
+    );
+    // Back vertical face at z = -62
+    b.add_quad(
+        Vec3::new(2.8, 0.0, -62.0),
+        Vec3::new(-2.8, 0.0, -62.0),
+        Vec3::new(-2.8, 2.1, -62.0),
+        Vec3::new(2.8, 2.1, -62.0),
+        Vec3::NEG_Z,
+    );
+    // Side triangular walls (split as degenerate quads)
+    b.add_quad(
+        Vec3::new(2.8, 0.0, -46.0),
+        Vec3::new(2.8, 0.0, -62.0),
+        Vec3::new(2.8, 2.1, -62.0),
+        Vec3::new(2.8, 0.0, -46.0),
+        Vec3::X,
+    );
+    b.add_quad(
+        Vec3::new(-2.8, 0.0, -62.0),
+        Vec3::new(-2.8, 0.0, -46.0),
+        Vec3::new(-2.8, 0.0, -46.0),
+        Vec3::new(-2.8, 2.1, -62.0),
+        Vec3::NEG_X,
+    );
+    b.end_prim();
+
+    // 3. Double speed-bump washboard (`z` in [-26, -18])
+    b.begin_prim(
+        MaterialAsset {
+            name: String::from("Speed_Bumps"),
+            base_color: [0.88, 0.68, 0.14, 1.0],
+            metallic: 0.05,
+            roughness: 0.68,
+            ..Default::default()
+        },
+        0.0,
+        true,
+    );
+    for center_z in [-19.0_f32, -23.0_f32] {
+        b.add_box(Vec3::new(0.0, 0.11, center_z), Vec3::new(6.0, 0.22, 1.9));
+    }
+    b.end_prim();
+
+    // 4. Test track slalom & lane distance pylons along -Z
+    for i in 0..8 {
+        let pz = 4.0 - (i as f32) * 14.0;
+        for sx in [-5.5_f32, 5.5_f32] {
+            b.begin_prim(
+                MaterialAsset {
+                    name: format!("Track_Pylon_{i}_{sx}"),
+                    base_color: [0.24, 0.26, 0.29, 1.0],
+                    metallic: 0.55,
+                    roughness: 0.45,
+                    ..Default::default()
+                },
+                0.0,
+                true,
+            );
+            b.add_box(Vec3::new(sx, 0.9, pz), Vec3::new(0.22, 1.8, 0.22));
+            b.end_prim();
+
+            b.begin_prim(
+                MaterialAsset {
+                    name: format!("Track_Cap_{i}_{sx}"),
+                    base_color: [0.95, 0.52, 0.10, 1.0],
+                    metallic: 0.1,
+                    roughness: 0.25,
+                    emissive: [0.75, 0.34, 0.05],
+                    ..Default::default()
+                },
+                0.0,
+                true,
+            );
+            b.add_box(Vec3::new(sx, 1.9, pz), Vec3::new(0.28, 0.18, 0.28));
+            b.end_prim();
+        }
+    }
+
+    PackedBuffer {
+        vertices: b.vertices,
+        indices: b.indices,
+        meshes: vec![b.prims],
+    }
+}
+
 #[derive(Default)]
 struct EnvBuilder {
     vertices: Vec<MeshVertex>,

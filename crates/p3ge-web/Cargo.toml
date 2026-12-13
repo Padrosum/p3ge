@@ -17,6 +17,7 @@ p3ge-core.workspace = true
 p3ge-assets.workspace = true
 p3ge-math.workspace = true
 p3ge-scene.workspace = true
+p3ge-vehicle.workspace = true
 p3ge-renderer.workspace = true
 serde_json.workspace = true
 wasm-bindgen.workspace = true
