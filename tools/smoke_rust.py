@@ -199,6 +199,21 @@ def verify_world_session(browser, url, shot_dir, label):
     assert sw0["riderLayers"] == 7, f"[{label}] expected 7 rider additive layers: {sw0}"
     assert sw0["riderSkinned"] is True, f"[{label}] expected skinned rider mesh: {sw0}"
     assert sw0["trackCount"] == 240, f"[{label}] expected 240 oval track points: {sw0}"
+    assert sw0["qualityTier"] == "high" and sw0["shadowCascades"] == 3, f"[{label}] expected High/3-cascade CSM: {sw0}"
+    assert sw0["grassInstances"] > 100, f"[{label}] expected instanced grass around oval: {sw0}"
+
+    # Verify Phase 5 quality tier switching (low -> med -> high)
+    assert browser.eval("window.p3geWorld.setQualityTier('low')") is True
+    browser.sleep(0.15)
+    sql = browser.eval("window.p3geWorld.status()")
+    assert sql["qualityTier"] == "low" and sql["shadowCascades"] == 1 and sql["shadowRes"] == 512, f"[{label}] low tier mismatch: {sql}"
+    assert browser.eval("window.p3geWorld.setQualityTier('med')") is True
+    browser.sleep(0.15)
+    sqm = browser.eval("window.p3geWorld.status()")
+    assert sqm["qualityTier"] == "med" and sqm["shadowCascades"] == 2 and sqm["bloomEnabled"] is True, f"[{label}] med tier mismatch: {sqm}"
+    assert browser.eval("window.p3geWorld.setQualityTier('high')") is True
+    browser.sleep(0.15)
+    browser.eval("window.p3geWorld.setDirt(0.55, 0.0, 0.25)")
 
     # 1. Spawn Body crash mannequin ahead and hit it on the oval circuit
     browser.eval("window.p3geWorld.setPaused(true)")
@@ -210,6 +225,7 @@ def verify_world_session(browser, url, shot_dir, label):
     assert sw1["dummyHitCount"] >= 1, f"[{label}] dummy was not struck into ragdoll: {sw1}"
     assert sw1["kmh"] > 50.0, f"[{label}] vehicle did not accelerate on circuit: {sw1}"
     assert sw1["trackIdx"] > 0, f"[{label}] track progress did not advance: {sw1}"
+    assert sw1["goreSplats"] >= 1, f"[{label}] expected gore splat after dummy impact: {sw1}"
     take_shot(browser, shot_dir, f"{label}-07-world-dummy-hit.png")
 
     # 2. Trigger crash -> 120 Hz skinned RiderRagdoll detach + PhysicsDebugDraw
@@ -237,7 +253,7 @@ def verify_world_session(browser, url, shot_dir, label):
         f"PASS [world/{label}]: backend={sw2['backend']!r} kmh={sw1['kmh']:.1f} "
         f"track={sw1['trackIdx']}/{sw1['trackCount']} dummy_hits={sw1['dummyHitCount']} "
         f"ragdoll={sw2['riderRagdoll']} hips_y={sw2.get('riderHipsY', 0):.2f}m "
-        f"layers={sw0['riderLayers']} errors=0",
+        f"grass={sw0['grassInstances']} splats={sw1['goreSplats']} csm={sw0['shadowCascades']}x{sw0['shadowRes']} errors=0",
         flush=True,
     )
 
@@ -315,7 +331,7 @@ def main():
         with WebGpuProbeBrowser(width=1280, height=720) as b:
             verify_world_session(b, world_url, shot_dir, "webgpu")
 
-        print("ALL RUST PHASE 2, PHASE 3 & PHASE 4 BROWSER TESTS PASSED.")
+        print("ALL RUST PHASE 2, PHASE 3, PHASE 4 & PHASE 5 BROWSER TESTS PASSED.")
     finally:
         srv.terminate()
         try:

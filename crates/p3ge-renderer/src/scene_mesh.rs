@@ -275,7 +275,7 @@ pub fn build_unit_primitives_buffer() -> (PackedBuffer, UnitPrimSlices) {
 pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> PackedBuffer {
     let mut b = EnvBuilder::default();
 
-    // 1. Wide 600m x 600m grass infield & surround (y = -0.02)
+    // 1. Wide 600m x 600m grass infield & surround (y = -0.02, triplanar grass/dirt mode = 3.0)
     b.begin_prim(
         MaterialAsset {
             name: String::from("Grass"),
@@ -284,7 +284,7 @@ pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> Packe
             roughness: 0.92,
             ..Default::default()
         },
-        0.0,
+        3.0,
         false,
     );
     b.add_quad(
@@ -308,7 +308,7 @@ pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> Packe
                 roughness: 0.85,
                 ..Default::default()
             },
-            0.0,
+            1.0,
             false,
         );
         let mut ring_l = Vec::with_capacity(n);
@@ -413,7 +413,7 @@ pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> Packe
                     roughness: 0.86,
                     ..Default::default()
                 },
-                0.0,
+                4.0,
                 true,
             );
             b.add_box(Vec3::new(cx, 0.075, cz), Vec3::new(sx, 0.15, sz));

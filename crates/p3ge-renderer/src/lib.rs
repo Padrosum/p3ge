@@ -1,5 +1,16 @@
 //! P3GE rendering layer (`wgpu` WebGPU + WGSL primary, MIT-pure WebGL2 fallback).
+//!
+//! Phase 5 adds:
+//! - HDR linear pipeline (`Rgba16Float`) + half-res bloom + screen-space cavity AO + ACESFilmic + speed lines
+//! - Cascaded Shadow Maps (1/2/3 texel-snapped cascades with PCF)
+//! - Triplanar procedural world materials + native vehicle dirt (`mud`, `foam`, `wet`) + punctual point lights
+//! - 12m chunked instanced procedural grass with wind & vehicle push
+//! - Pooled billboard particles (soft alpha & additive glow), road skid marks, and gore splats
+//! - Dynamic quality tiers (`low`, `med`, `high`)
 
+pub mod csm;
+pub mod environment;
+pub mod quality;
 pub mod scene_mesh;
 
 #[cfg(target_arch = "wasm32")]
@@ -8,9 +19,16 @@ mod webgl2_backend;
 mod webgpu_backend;
 
 use bytemuck::{Pod, Zeroable};
+use csm::compute_cascades;
+use environment::{GoreSplat, GpuPointLight, ParticleInstance, SkidQuad, MAX_POINT_LIGHTS};
+#[cfg(target_arch = "wasm32")]
+use environment::GrassInstance;
 use p3ge_assets::MaterialAsset;
 use p3ge_math::{look_at_rh, perspective_rh_gl, perspective_rh_webgpu, Mat3, Mat4, Vec3};
 use p3ge_scene::{Frustum, SceneGraph};
+use quality::QualitySettings;
+#[cfg(any(target_arch = "wasm32", test))]
+use quality::QualityTier;
 use scene_mesh::{PackedPrimitive, UnitPrimSlices};
 #[cfg(target_arch = "wasm32")]
 use scene_mesh::{MeshVertex, PackedBuffer};
@@ -18,15 +36,26 @@ use scene_mesh::{MeshVertex, PackedBuffer};
 /// Maximum number of per-draw slots in the persistent GPU uniform slab.
 pub const MAX_DRAWS: usize = 1024;
 
-/// Per-frame GPU uniform block (176 bytes, 16-byte aligned).
+/// Per-frame GPU uniform block (736 bytes, 16-byte aligned, matches all Phase 5 WGSL shaders).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct FrameUniforms {
     pub view_proj: [f32; 16],
     pub inv_view_proj: [f32; 16],
+    pub view_mat: [f32; 16],
+    pub csm_vp0: [f32; 16],
+    pub csm_vp1: [f32; 16],
+    pub csm_vp2: [f32; 16],
+    pub csm_splits: [f32; 4],
     pub camera_pos: [f32; 4],
     pub sun_dir: [f32; 4],
+    /// `x` = gamma_inv, `y` = shadow_texel_size, `z` = speed_kmh, `w` = point_light_count
     pub params: [f32; 4],
+    /// `x` = bloom_strength, `y` = ao_strength, `z` = grass_radius, `w` = fog_density
+    pub post_params: [f32; 4],
+    /// `xyz` = vehicle/character world pos for grass push, `w` = push radius
+    pub push_pos: [f32; 4],
+    pub point_lights: [GpuPointLight; MAX_POINT_LIGHTS],
 }
 
 /// Per-draw GPU uniform block (exact 256 bytes for WebGPU dynamic uniform buffer alignment).
@@ -40,11 +69,17 @@ pub struct DrawUniforms {
     pub base_color: [f32; 4],
     pub emissive_clearcoat: [f32; 4],
     pub mat_params: [f32; 4],
-    pub _pad: [[f32; 4]; 6],
+    pub dirt_params: [f32; 4],
+    pub _pad: [[f32; 4]; 5],
 }
 
 impl DrawUniforms {
-    pub fn from_transform_and_material(model: Mat4, mat: &MaterialAsset, shader_mode: f32) -> Self {
+    pub fn from_transform_and_material(
+        model: Mat4,
+        mat: &MaterialAsset,
+        shader_mode: f32,
+        dirt_params: [f32; 4],
+    ) -> Self {
         let m3 = Mat3::from_mat4(model);
         let nmat = if m3.determinant().abs() > 1e-6 {
             m3.inverse().transpose()
@@ -67,7 +102,8 @@ impl DrawUniforms {
                 mat.clearcoat,
             ],
             mat_params: [mat.roughness, mat.metallic, shader_mode, 0.0],
-            _pad: [[0.0; 4]; 6],
+            dirt_params,
+            _pad: [[0.0; 4]; 5],
         }
     }
 }
@@ -102,6 +138,7 @@ pub struct DrawItem {
     pub index_offset: u32,
     pub index_count: u32,
     pub double_sided: bool,
+    pub cast_shadow: bool,
 }
 
 /// Active GPU backend metadata reported by `RuntimeStatus`.
@@ -120,6 +157,36 @@ pub struct RenderStats {
     pub triangles: u32,
 }
 
+/// Optional Phase 5 per-frame environment & FX inputs.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderFrameExtras<'a> {
+    pub extra_draws: &'a [ExtraDraw],
+    pub point_lights: &'a [GpuPointLight],
+    pub soft_particles: &'a [ParticleInstance],
+    pub glow_particles: &'a [ParticleInstance],
+    pub skids: &'a [SkidQuad],
+    pub splats: &'a [GoreSplat],
+    pub vehicle_dirt: [f32; 4],
+    pub grass_push: [f32; 4],
+    pub speed_kmh: f32,
+}
+
+impl<'a> Default for RenderFrameExtras<'a> {
+    fn default() -> Self {
+        Self {
+            extra_draws: &[],
+            point_lights: &[],
+            soft_particles: &[],
+            glow_particles: &[],
+            skids: &[],
+            splats: &[],
+            vehicle_dirt: [0.0; 4],
+            grass_push: [0.0, -1000.0, 0.0, 1.6],
+            speed_kmh: 0.0,
+        }
+    }
+}
+
 /// Camera parameters for one rendered frame.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneViewState {
@@ -131,7 +198,13 @@ pub struct SceneViewState {
 }
 
 impl SceneViewState {
-    pub fn build_frame_uniforms(&self, webgpu_depth: bool, is_srgb_surface: bool) -> (FrameUniforms, Mat4) {
+    pub fn build_frame_uniforms(
+        &self,
+        webgpu_depth: bool,
+        is_srgb_surface: bool,
+        quality: &QualitySettings,
+        extras: &RenderFrameExtras<'_>,
+    ) -> (FrameUniforms, Mat4) {
         let view = look_at_rh(self.eye, self.target, Vec3::Y);
         let proj = if webgpu_depth {
             perspective_rh_webgpu(self.fov_y_rad, self.aspect, 0.08, 450.0)
@@ -143,12 +216,39 @@ impl SceneViewState {
         let sun = Vec3::new(0.62, 0.36, -0.70).normalize();
         let gamma_inv = if is_srgb_surface { 1.0 } else { 1.0 / 2.2 };
 
+        let csm = compute_cascades(
+            view,
+            self.fov_y_rad,
+            self.aspect,
+            0.08,
+            sun,
+            quality.shadow_cascades,
+            quality.shadow_resolution,
+            webgpu_depth,
+        );
+
+        let mut lights = [GpuPointLight::default(); MAX_POINT_LIGHTS];
+        let light_count = extras.point_lights.len().min(MAX_POINT_LIGHTS);
+        lights[..light_count].copy_from_slice(&extras.point_lights[..light_count]);
+
+        let bloom_strength = if quality.bloom_enabled { 0.24 } else { 0.0 };
+        let ao_strength = if quality.ao_enabled { 0.32 } else { 0.0 };
+        let shadow_texel = 1.0 / (quality.shadow_resolution.max(128) as f32);
+
         let uniforms = FrameUniforms {
             view_proj: vp.to_cols_array(),
             inv_view_proj: inv_vp.to_cols_array(),
+            view_mat: view.to_cols_array(),
+            csm_vp0: csm.light_view_proj[0],
+            csm_vp1: csm.light_view_proj[1],
+            csm_vp2: csm.light_view_proj[2],
+            csm_splits: csm.splits,
             camera_pos: [self.eye.x, self.eye.y, self.eye.z, self.time_sec],
-            sun_dir: [sun.x, sun.y, sun.z, 1.22],
-            params: [gamma_inv, 0.0, 0.0, 0.0],
+            sun_dir: [sun.x, sun.y, sun.z, 1.18],
+            params: [gamma_inv, shadow_texel, extras.speed_kmh, light_count as f32],
+            post_params: [bloom_strength, ao_strength, quality.grass_radius, 0.011],
+            push_pos: extras.grass_push,
+            point_lights: lights,
         };
         (uniforms, vp)
     }
@@ -162,7 +262,7 @@ pub fn collect_visible_draws(
     asset_meshes: Option<&[Vec<PackedPrimitive>]>,
     graph: Option<&SceneGraph>,
     prim_slices: Option<UnitPrimSlices>,
-    extras: &[ExtraDraw],
+    extras: &RenderFrameExtras<'_>,
     draws: &mut Vec<DrawItem>,
     slab: &mut Vec<DrawUniforms>,
 ) -> u32 {
@@ -179,20 +279,23 @@ pub fn collect_visible_draws(
             culled += 1;
             continue;
         }
+        let cast_shadow = prim.shader_mode < 0.5 || prim.shader_mode >= 3.5;
         draws.push(DrawItem {
             source: DrawSource::Environment,
             index_offset: prim.index_offset,
             index_count: prim.index_count,
             double_sided: prim.material.double_sided,
+            cast_shadow,
         });
         slab.push(DrawUniforms::from_transform_and_material(
             Mat4::IDENTITY,
             &prim.material,
             prim.shader_mode,
+            [0.0; 4],
         ));
     }
 
-    // 2. Dynamic GLB scene graph draws
+    // 2. Dynamic GLB scene graph draws (receives native vehicle dirt)
     if let (Some(meshes), Some(sg)) = (asset_meshes, graph) {
         for node in sg.nodes() {
             if !node.visible {
@@ -218,19 +321,21 @@ pub fn collect_visible_draws(
                     index_offset: prim.index_offset,
                     index_count: prim.index_count,
                     double_sided: prim.material.double_sided,
+                    cast_shadow: true,
                 });
                 slab.push(DrawUniforms::from_transform_and_material(
                     node.world,
                     &prim.material,
                     prim.shader_mode,
+                    extras.vehicle_dirt,
                 ));
             }
         }
     }
 
-    // 3. Dynamic procedural primitives (articulated Body mannequins, ragdolls, physics debug)
+    // 3. Dynamic procedural primitives (articulated Body mannequins, ragdolls, physics debug, skids & gore splats)
     if let Some(slices) = prim_slices {
-        for ex in extras {
+        for ex in extras.extra_draws {
             if draws.len() >= MAX_DRAWS {
                 break;
             }
@@ -249,8 +354,64 @@ pub fn collect_visible_draws(
                 index_offset,
                 index_count,
                 double_sided: false,
+                cast_shadow: true,
             });
-            slab.push(DrawUniforms::from_transform_and_material(ex.model, &mat, 0.0));
+            slab.push(DrawUniforms::from_transform_and_material(
+                ex.model,
+                &mat,
+                0.0,
+                [0.0; 4],
+            ));
+        }
+
+        // Ground-aligned tire skid strips (thin dark rubber boxes)
+        for skid in extras.skids.iter().rev().take(160) {
+            if draws.len() >= MAX_DRAWS {
+                break;
+            }
+            let mid = (skid.p0 + skid.p1) * 0.5 + Vec3::new(0.0, 0.015, 0.0);
+            let diff = skid.p1 - skid.p0;
+            let len = diff.x.hypot(diff.z).max(0.05);
+            let yaw = diff.x.atan2(diff.z);
+            let model = Mat4::from_translation(mid)
+                * Mat4::from_rotation_y(yaw)
+                * Mat4::from_scale(Vec3::new(skid.width, 0.012, len));
+            let mat = MaterialAsset {
+                base_color: [0.05, 0.045, 0.055, skid.alpha],
+                roughness: 0.92,
+                ..Default::default()
+            };
+            draws.push(DrawItem {
+                source: DrawSource::Primitives,
+                index_offset: slices.box_index_offset,
+                index_count: slices.box_index_count,
+                double_sided: false,
+                cast_shadow: false,
+            });
+            slab.push(DrawUniforms::from_transform_and_material(model, &mat, 0.0, [0.0; 4]));
+        }
+
+        // Ground blood splats / pools (flattened glossy crimson discs)
+        for splat in extras.splats.iter().rev().take(96) {
+            if draws.len() >= MAX_DRAWS {
+                break;
+            }
+            let model = Mat4::from_translation(splat.pos + Vec3::new(0.0, 0.012, 0.0))
+                * Mat4::from_scale(Vec3::new(splat.radius, 0.012, splat.radius));
+            let mat = MaterialAsset {
+                base_color: [0.22, 0.012, 0.012, 0.95],
+                roughness: 0.14,
+                clearcoat: 0.85,
+                ..Default::default()
+            };
+            draws.push(DrawItem {
+                source: DrawSource::Primitives,
+                index_offset: slices.sphere_index_offset,
+                index_count: slices.sphere_index_count,
+                double_sided: false,
+                cast_shadow: false,
+            });
+            slab.push(DrawUniforms::from_transform_and_material(model, &mat, 0.0, [0.0; 4]));
         }
     }
 
@@ -272,6 +433,7 @@ pub struct SceneRenderer {
     asset_meshes: Option<Vec<Vec<PackedPrimitive>>>,
     draw_scratch: Vec<DrawItem>,
     slab_scratch: Vec<DrawUniforms>,
+    quality: QualitySettings,
     width: u32,
     height: u32,
 }
@@ -315,6 +477,7 @@ impl SceneRenderer {
         let (prim_buf, prim_slices) = scene_mesh::build_unit_primitives_buffer();
         let w = width.max(1);
         let h = height.max(1);
+        let quality = QualityTier::High.settings();
 
         let backend = match webgpu_backend::WebGpuBackend::try_init(
             canvas.clone(),
@@ -322,12 +485,13 @@ impl SceneRenderer {
             h,
             &env_buf,
             &prim_buf,
+            quality,
         )
         .await
         {
             Ok(gpu) => ActiveBackend::WebGpu(gpu),
             Err(_) => {
-                let gl = webgl2_backend::WebGl2Backend::init(&canvas, w, h, &env_buf, &prim_buf)?;
+                let gl = webgl2_backend::WebGl2Backend::init(&canvas, w, h, &env_buf, &prim_buf, quality)?;
                 ActiveBackend::WebGl2(gl)
             }
         };
@@ -340,9 +504,34 @@ impl SceneRenderer {
             asset_meshes: None,
             draw_scratch: Vec::with_capacity(256),
             slab_scratch: Vec::with_capacity(256),
+            quality,
             width: w,
             height: h,
         })
+    }
+
+    pub fn quality_settings(&self) -> QualitySettings {
+        self.quality
+    }
+
+    pub fn set_quality_tier(&mut self, tier: QualityTier) {
+        let next = tier.settings();
+        if next.tier == self.quality.tier {
+            return;
+        }
+        self.quality = next;
+        match &mut self.backend {
+            ActiveBackend::WebGpu(b) => b.set_quality(next),
+            ActiveBackend::WebGl2(b) => b.set_quality(next),
+        }
+    }
+
+    /// Uploads updated chunked grass instances to the GPU.
+    pub fn upload_grass_instances(&mut self, instances: &[GrassInstance]) {
+        match &mut self.backend {
+            ActiveBackend::WebGpu(b) => b.upload_grass_instances(instances),
+            ActiveBackend::WebGl2(b) => b.upload_grass_instances(instances),
+        }
     }
 
     /// Replaces the static environment geometry buffer on the GPU (e.g., when loading a new `world.json`).
@@ -411,20 +600,34 @@ impl SceneRenderer {
     }
 
     pub fn render(&mut self, view: &SceneViewState, graph: Option<&SceneGraph>) -> RenderStats {
-        self.render_with_extras(view, graph, &[])
+        let extras = RenderFrameExtras::default();
+        self.render_frame(view, graph, &extras)
     }
 
     pub fn render_with_extras(
         &mut self,
         view: &SceneViewState,
         graph: Option<&SceneGraph>,
-        extras: &[ExtraDraw],
+        extra_draws: &[ExtraDraw],
+    ) -> RenderStats {
+        let extras = RenderFrameExtras {
+            extra_draws,
+            ..Default::default()
+        };
+        self.render_frame(view, graph, &extras)
+    }
+
+    pub fn render_frame(
+        &mut self,
+        view: &SceneViewState,
+        graph: Option<&SceneGraph>,
+        extras: &RenderFrameExtras<'_>,
     ) -> RenderStats {
         let (webgpu_z, is_srgb) = match &self.backend {
             ActiveBackend::WebGpu(b) => (true, b.is_srgb_surface()),
             ActiveBackend::WebGl2(_) => (false, false),
         };
-        let (frame, vp) = view.build_frame_uniforms(webgpu_z, is_srgb);
+        let (frame, vp) = view.build_frame_uniforms(webgpu_z, is_srgb, &self.quality, extras);
         let frustum = Frustum::from_view_proj(vp, webgpu_z);
 
         let culled = collect_visible_draws(
@@ -439,12 +642,22 @@ impl SceneRenderer {
         );
 
         match &mut self.backend {
-            ActiveBackend::WebGpu(b) => {
-                b.render(&frame, &self.draw_scratch, &self.slab_scratch, culled)
-            }
-            ActiveBackend::WebGl2(b) => {
-                b.render(&frame, &self.draw_scratch, &self.slab_scratch, culled)
-            }
+            ActiveBackend::WebGpu(b) => b.render(
+                &frame,
+                &self.draw_scratch,
+                &self.slab_scratch,
+                extras.soft_particles,
+                extras.glow_particles,
+                culled,
+            ),
+            ActiveBackend::WebGl2(b) => b.render(
+                &frame,
+                &self.draw_scratch,
+                &self.slab_scratch,
+                extras.soft_particles,
+                extras.glow_particles,
+                culled,
+            ),
         }
     }
 }
@@ -455,7 +668,7 @@ mod tests {
 
     #[test]
     fn uniform_and_vertex_alignments_match_wgsl_spec() {
-        assert_eq!(core::mem::size_of::<FrameUniforms>(), 176);
+        assert_eq!(core::mem::size_of::<FrameUniforms>(), 736);
         assert_eq!(core::mem::size_of::<DrawUniforms>(), 256);
         assert_eq!(core::mem::size_of::<scene_mesh::MeshVertex>(), 32);
     }
@@ -470,17 +683,27 @@ mod tests {
             aspect: 16.0 / 9.0,
             time_sec: 1.0,
         };
-        let (u, vp) = view.build_frame_uniforms(true, false);
+        let q = QualityTier::High.settings();
+        let extras = RenderFrameExtras::default();
+        let (u, vp) = view.build_frame_uniforms(true, false, &q, &extras);
         assert!(u.inv_view_proj.iter().all(|v| v.is_finite()));
+        assert_eq!(u.csm_splits[3] as u32, 3);
 
         let fr = Frustum::from_view_proj(vp, true);
         let mut draws = Vec::new();
         let mut slab = Vec::new();
-        let culled =
-            collect_visible_draws(&fr, &env.meshes[0], None, None, None, &[], &mut draws, &mut slab);
+        let culled = collect_visible_draws(
+            &fr,
+            &env.meshes[0],
+            None,
+            None,
+            None,
+            &extras,
+            &mut draws,
+            &mut slab,
+        );
         assert!(!draws.is_empty());
         assert_eq!(draws.len(), slab.len());
-        // At least one pylon behind the camera (+5.4, +5.4) is culled from this camera angle
         assert!(culled > 0, "expected some behind-camera environment primitives to be culled");
     }
 }

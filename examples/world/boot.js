@@ -43,8 +43,13 @@ function updateHud() {
   el("stat-fps").textContent = `${s.fps.toFixed(1)}`;
   el("stat-steps").textContent = `${s.fixedSteps} (${s.fixedHz.toFixed(0)} Hz)`;
   el("stat-geom").textContent = `${s.drawCalls} / ${s.culledDraws} / ${s.triangles}`;
+  el("stat-p5").textContent = `${s.qualityTier.toUpperCase()} ${s.shadowCascades}×${s.shadowRes} · ${s.grassInstances}g · ${s.activeParticles}fx`;
   el("stat-layers").textContent = `${s.riderLayers} + skin`;
   el("stat-mem").textContent = `${(s.wasmMemoryBytes / (1024 * 1024)).toFixed(2)} MiB`;
+
+  el("btn-q-low").classList.toggle("active", s.qualityTier === "low");
+  el("btn-q-med").classList.toggle("active", s.qualityTier === "med");
+  el("btn-q-high").classList.toggle("active", s.qualityTier === "high");
 
   el("btn-chopper").classList.toggle("active", !s.quad);
   el("btn-atv").classList.toggle("active", s.quad);
@@ -90,6 +95,18 @@ async function main() {
     });
     el("btn-cam-target").addEventListener("click", () => {
       window.p3geWorld.setCameraMode("target");
+      updateHud();
+    });
+    el("btn-q-low").addEventListener("click", () => {
+      window.p3geWorld.setQualityTier("low");
+      updateHud();
+    });
+    el("btn-q-med").addEventListener("click", () => {
+      window.p3geWorld.setQualityTier("med");
+      updateHud();
+    });
+    el("btn-q-high").addEventListener("click", () => {
+      window.p3geWorld.setQualityTier("high");
       updateHud();
     });
     el("btn-dummy").addEventListener("click", () => {

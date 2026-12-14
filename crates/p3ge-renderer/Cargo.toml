@@ -9,6 +9,7 @@ description = "WebGPU (wgpu + WGSL) primary PBR renderer with MIT-pure WebGL2 fa
 
 [dependencies]
 p3ge-assets.workspace = true
+p3ge-core.workspace = true
 p3ge-math.workspace = true
 p3ge-scene.workspace = true
 p3ge-world.workspace = true
@@ -22,8 +23,11 @@ web-sys = { workspace = true, features = [
     "HtmlCanvasElement",
     "WebGl2RenderingContext",
     "WebGlBuffer",
+    "WebGlFramebuffer",
     "WebGlProgram",
+    "WebGlRenderbuffer",
     "WebGlShader",
+    "WebGlTexture",
     "WebGlUniformLocation",
     "WebGlVertexArrayObject",
     "Window",

@@ -16,8 +16,10 @@ use p3ge_physics::{
     Body, BodyColors, BodyLimbDraw, BodyPoseParams, DebugShape, Joint, PhysicsDebugDraw,
     RiderRagdoll, SpatialHashGrid,
 };
+use p3ge_renderer::environment::{FxSystem, GpuPointLight, GrassSystem, ParticleKind, VehicleDirt};
+use p3ge_renderer::quality::{DynamicQualityController, QualityTier};
 use p3ge_renderer::scene_mesh::{build_drive_circuit_buffer, MeshVertex};
-use p3ge_renderer::{ExtraDraw, ExtraShape, SceneRenderer, SceneViewState};
+use p3ge_renderer::{ExtraDraw, ExtraShape, RenderFrameExtras, SceneRenderer, SceneViewState};
 use p3ge_scene::{CameraMode, CameraTarget, ChaseCamera, SceneGraph};
 use p3ge_vehicle::{GroundSample, PhysicsModel, Vehicle, VehicleInput, VehicleRigHandles, VehicleSpec};
 use p3ge_world::{build_drive_oval_circuit, SurfaceKind, Track, World};
@@ -85,6 +87,12 @@ struct WorldApp {
     debug_draw: PhysicsDebugDraw,
     limb_scratch: Vec<BodyLimbDraw>,
     extra_scratch: Vec<ExtraDraw>,
+    quality_ctrl: DynamicQualityController,
+    grass: GrassSystem,
+    fx: FxSystem,
+    dirt: VehicleDirt,
+    point_lights: Vec<GpuPointLight>,
+    fx_accum: f32,
     surface: SurfaceKind,
     track_idx: usize,
     track_lateral: f64,
@@ -148,6 +156,8 @@ impl WorldApp {
         self.vehicle
             .place(self.spawn_pos[0], sy, self.spawn_pos[2], self.spawn_yaw);
         self.track.reset(self.spawn_pos[0], self.spawn_pos[2]);
+        self.fx.clear();
+        self.dirt = VehicleDirt::default();
         self.camera.set_mode(CameraMode::Chase);
         self.camera.reset();
         self.status.camera_mode = String::from(self.camera.mode.as_str());
@@ -255,6 +265,10 @@ impl WorldApp {
                 let speed_before = prev_speed;
                 self.vehicle.hit_wall(-hit.nz, hit.nx);
                 self.camera.kick(0.6);
+                self.fx.emit_crash_sparks(
+                    Vec3::new(self.vehicle.x as f32, self.vehicle.y as f32 + 0.5, self.vehicle.z as f32),
+                    14,
+                );
                 let lost = (speed_before - self.vehicle.speed) / speed_before.max(1.0);
                 if speed_before > 14.0 && lost > 0.35 && self.vehicle.crashed <= 0.0 {
                     self.vehicle.crash("wall");
@@ -319,6 +333,11 @@ impl WorldApp {
                         d.hit = true;
                         d.body.to_ragdoll(launch, dt32);
                         d.body.impulse(Joint::Pelvis, dir, imp_pow, dt32);
+                        self.fx.emit_blood_burst(
+                            Vec3::new(d.x as f32, (self.vehicle.y + 0.9) as f32, d.z as f32),
+                            launch,
+                            14,
+                        );
                         self.camera.kick(0.5);
                     }
                 }
@@ -330,6 +349,64 @@ impl WorldApp {
                 d.body.step(dt32, &mut self.world);
             }
         }
+
+        // Phase 5: Vehicle dirt, exhaust/dust/tire smoke particles, skid marks & gore simulation
+        self.dirt.step(dt32, self.vehicle.speed as f32, self.surface, false);
+        let vx_f = -self.vehicle.yaw.sin() as f32;
+        let vz_f = -self.vehicle.yaw.cos() as f32;
+        let rear_pos = Vec3::new(
+            self.vehicle.x as f32 - vx_f * 0.95,
+            self.vehicle.y as f32 + 0.28,
+            self.vehicle.z as f32 - vz_f * 0.95,
+        );
+        let tire_pos = Vec3::new(
+            self.vehicle.x as f32 - vx_f * 0.72,
+            self.vehicle.y as f32 + 0.02,
+            self.vehicle.z as f32 - vz_f * 0.72,
+        );
+        let spd = self.vehicle.speed as f32;
+        let sliding = (inp.brake > 0.45 && spd > 4.5) || (self.vehicle.lean.abs() > 0.32 && spd > 10.0);
+        self.fx.record_skid(tire_pos, 0.24, if inp.brake > 0.45 { 0.65 } else { 0.42 }, sliding && self.surface == SurfaceKind::Asphalt);
+
+        self.fx_accum += dt32;
+        if self.fx_accum >= 0.045 {
+            self.fx_accum = 0.0;
+            if inp.gas > 0.35 && self.vehicle.crashed <= 0.0 {
+                self.fx.emit(
+                    ParticleKind::Smoke,
+                    rear_pos,
+                    Vec3::new(-vx_f * 1.4, 0.45, -vz_f * 1.4),
+                    0.55,
+                );
+                if self.vehicle.rpm > self.vehicle.spec.phys.redline * 0.82 {
+                    self.fx.emit(
+                        ParticleKind::Flame,
+                        rear_pos,
+                        Vec3::new(-vx_f * 3.2, 0.2, -vz_f * 3.2),
+                        0.16,
+                    );
+                }
+            }
+            if matches!(self.surface, SurfaceKind::Grass | SurfaceKind::Dirt) && spd > 3.5 {
+                self.fx.emit(
+                    ParticleKind::Dust,
+                    tire_pos + Vec3::new(0.0, 0.12, 0.0),
+                    Vec3::new(-vx_f * 1.8, 0.6, -vz_f * 1.8),
+                    0.75,
+                );
+            }
+            if sliding {
+                self.fx.emit(
+                    ParticleKind::TireSmoke,
+                    tire_pos + Vec3::new(0.0, 0.10, 0.0),
+                    Vec3::new(-vx_f * 0.8, 0.55, -vz_f * 0.8),
+                    0.65,
+                );
+            }
+        }
+        let world_ref2 = &self.world;
+        self.fx
+            .update(dt32, |gx, gz| world_ref2.ground_at(f64::from(gx), f64::from(gz)) as f32);
 
         // Update vehicle scene nodes, rider pose OR 120 Hz detached rider ragdoll
         self.vehicle.apply_to_scene_graph(&mut self.graph, &self.rig, 1.0);
@@ -541,9 +618,57 @@ impl WorldApp {
             aspect,
             time_sec: self.metrics.uptime_sec as f32,
         };
-        let render_stats =
-            self.renderer
-                .render_with_extras(&view, Some(&self.graph), &self.extra_scratch);
+
+        // Phase 5: Dynamic quality controller, chunked grass streaming & punctual point lights
+        if let Some(next_tier) = self.quality_ctrl.update(frame_dt_sec as f32) {
+            self.renderer.set_quality_tier(next_tier);
+        }
+        let q = self.renderer.quality_settings();
+        self.grass.update(
+            &self.world,
+            Some(&self.track),
+            [cam_frame.eye.x, cam_frame.eye.z],
+            q.grass_radius,
+            q.grass_density,
+            q.grass_max_instances,
+        );
+        if self.grass.take_dirty() {
+            self.renderer.upload_grass_instances(self.grass.instances());
+        }
+
+        self.point_lights.clear();
+        let fx = -self.vehicle.yaw.sin() as f32;
+        let fz = -self.vehicle.yaw.cos() as f32;
+        let vx = self.vehicle.x as f32;
+        let vy = self.vehicle.y as f32;
+        let vz = self.vehicle.z as f32;
+        // Vehicle headlight pool + taillight glow
+        self.point_lights.push(GpuPointLight::new(
+            Vec3::new(vx + fx * 3.8, vy + 0.85, vz + fz * 3.8),
+            12.0,
+            [1.0, 0.94, 0.82],
+            2.6,
+        ));
+        let brake_boost = if inp.brake > 0.2 { 3.2 } else { 1.1 };
+        self.point_lights.push(GpuPointLight::new(
+            Vec3::new(vx - fx * 1.4, vy + 0.72, vz - fz * 1.4),
+            5.5,
+            [1.0, 0.12, 0.08],
+            brake_boost,
+        ));
+
+        let extras = RenderFrameExtras {
+            extra_draws: &self.extra_scratch,
+            point_lights: &self.point_lights,
+            soft_particles: self.fx.soft_particles(),
+            glow_particles: self.fx.glow_particles(),
+            skids: self.fx.skids(),
+            splats: self.fx.splats(),
+            vehicle_dirt: self.dirt.as_uniform(),
+            grass_push: [vx, vy, vz, 1.8],
+            speed_kmh: self.vehicle.kmh() as f32,
+        };
+        let render_stats = self.renderer.render_frame(&view, Some(&self.graph), &extras);
         self.metrics.record(frame_dt_sec, sim_ms);
 
         self.status.ready = true;
@@ -590,6 +715,7 @@ impl WorldApp {
             spawn: self.track.spawn.clone(),
         });
         self.world = new_world;
+        self.grass.clear();
         self.renderer.set_environment(env_buf);
         Ok(())
     }
@@ -663,6 +789,21 @@ impl WorldApp {
         set("dummyHitCount", hit_dummies.into());
         set("dummySleepingCount", sleeping_dummies.into());
         set("debugDraw", self.debug_draw.enabled.into());
+
+        // Phase 5: Quality tier, CSM, HDR, bloom, AO, grass, particles, skids, gore, dirt
+        let q = self.renderer.quality_settings();
+        set("qualityTier", q.tier.as_str().into());
+        set("qualityAuto", self.quality_ctrl.is_auto().into());
+        set("shadowCascades", q.shadow_cascades.into());
+        set("shadowRes", q.shadow_resolution.into());
+        set("bloomEnabled", q.bloom_enabled.into());
+        set("aoEnabled", q.ao_enabled.into());
+        set("hdrEnabled", q.hdr_enabled.into());
+        set("grassInstances", (self.grass.instances().len() as u32).into());
+        set("activeParticles", (self.fx.active_particle_count() as u32).into());
+        set("skidQuads", (self.fx.skids().len() as u32).into());
+        set("goreSplats", (self.fx.splats().len() as u32).into());
+        set("dirtLevel", (self.dirt.level() as f64).into());
 
         obj.into()
     }
@@ -937,6 +1078,36 @@ fn expose_world_api(state: &Rc<RefCell<WorldApp>>, window: &Window) {
     {
         let st = Rc::clone(state);
         let f = Closure::<dyn FnMut(String) -> bool>::new(move |name: String| {
+            let mut s = st.borrow_mut();
+            if name.eq_ignore_ascii_case("auto") {
+                s.quality_ctrl.set_auto(true);
+                return true;
+            }
+            if let Some(tier) = QualityTier::from_str_name(&name) {
+                s.quality_ctrl.set_manual(tier);
+                s.renderer.set_quality_tier(tier);
+                true
+            } else {
+                false
+            }
+        });
+        let _ = js_sys::Reflect::set(&api, &"setQualityTier".into(), f.as_ref());
+        f.forget();
+    }
+    {
+        let st = Rc::clone(state);
+        let f = Closure::<dyn FnMut(f32, f32, f32)>::new(move |mud: f32, foam: f32, wet: f32| {
+            let mut s = st.borrow_mut();
+            s.dirt.mud = mud.clamp(0.0, 1.0);
+            s.dirt.foam = foam.clamp(0.0, 1.0);
+            s.dirt.wet = wet.clamp(0.0, 1.0);
+        });
+        let _ = js_sys::Reflect::set(&api, &"setDirt".into(), f.as_ref());
+        f.forget();
+    }
+    {
+        let st = Rc::clone(state);
+        let f = Closure::<dyn FnMut(String) -> bool>::new(move |name: String| {
             if let Some(m) = CameraMode::from_name(&name) {
                 let mut s = st.borrow_mut();
                 s.camera.set_mode(m);
@@ -1069,6 +1240,12 @@ pub async fn start_p3ge_world(
         debug_draw: PhysicsDebugDraw::default(),
         limb_scratch: Vec::new(),
         extra_scratch: Vec::new(),
+        quality_ctrl: DynamicQualityController::new(QualityTier::High, false, false),
+        grass: GrassSystem::new(),
+        fx: FxSystem::new(),
+        dirt: VehicleDirt::default(),
+        point_lights: Vec::with_capacity(8),
+        fx_accum: 0.0,
         surface: SurfaceKind::Asphalt,
         track_idx: 0,
         track_lateral: 0.0,
