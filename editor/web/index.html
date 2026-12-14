@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>P3GE Editor — Browser-Native 3D Engine Workbench</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="editor-root">
+    <!-- Top Toolbar & Transport -->
+    <header id="toolbar">
+      <div class="tb-group">
+        <span class="badge">P3GE</span>
+        <span class="title">Visual Editor</span>
+        <span id="ed-state" class="pill">EDIT</span>
+      </div>
+      <div class="tb-group seg" role="group" aria-label="Transform Gizmo">
+        <button id="btn-gizmo-t" class="active" type="button" title="Translate (W)">Move</button>
+        <button id="btn-gizmo-r" type="button" title="Rotate (E)">Rotate</button>
+        <button id="btn-gizmo-s" type="button" title="Scale (R)">Scale</button>
+      </div>
+      <div class="tb-group">
+        <button id="btn-undo" type="button">Undo</button>
+        <button id="btn-redo" type="button">Redo</button>
+      </div>
+      <div class="tb-group transport">
+        <button id="btn-play" class="primary" type="button">▶ Play</button>
+        <button id="btn-pause" type="button" disabled>❚❚ Pause</button>
+        <button id="btn-step" type="button" disabled>⏭ Step</button>
+        <button id="btn-stop" class="danger" type="button" disabled>■ Stop</button>
+      </div>
+      <div class="tb-group">
+        <select id="sel-quality" aria-label="Quality Tier">
+          <option value="high" selected>High (CSM 3×2048)</option>
+          <option value="med">Med (CSM 2×1024)</option>
+          <option value="low">Low (CSM 1×512)</option>
+        </select>
+        <button id="btn-save-opfs" type="button">Save OPFS</button>
+        <button id="btn-load-opfs" type="button">Load OPFS</button>
+        <button id="btn-download-json" type="button">p3ge.project.json</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Docking Workspace -->
+    <div id="workspace">
+      <!-- Panel 2: Hierarchy -->
+      <aside id="panel-hierarchy" class="panel">
+        <div class="panel-head">
+          <span>Hierarchy</span>
+          <div class="head-actions">
+            <button id="btn-add-box" type="button">+Box</button>
+            <button id="btn-add-sphere" type="button">+Sph</button>
+            <button id="btn-add-light" type="button">+Light</button>
+            <button id="btn-add-wall" type="button">+Wall</button>
+          </div>
+        </div>
+        <div class="panel-sub">
+          <input id="hier-filter" type="search" placeholder="Filter entities...">
+          <button id="btn-dup" type="button" title="Duplicate">Dup</button>
+          <button id="btn-del" type="button" title="Delete">Del</button>
+        </div>
+        <ul id="hier-list"></ul>
+      </aside>
+
+      <!-- Panel 1: Scene Viewport -->
+      <section id="panel-viewport" class="panel viewport">
+        <canvas id="p3ge-editor-canvas"></canvas>
+        <div id="vp-overlay">
+          <span id="vp-backend">—</span>
+          <span id="vp-fps">0 FPS</span>
+          <span id="vp-kmh" hidden>0 km/h</span>
+        </div>
+      </section>
+
+      <!-- Panel 3: Inspector -->
+      <aside id="panel-inspector" class="panel">
+        <div class="panel-head">
+          <span>Inspector</span>
+          <span id="insp-id" class="muted">#—</span>
+        </div>
+        <div id="insp-body" class="panel-scroll"></div>
+      </aside>
+    </div>
+
+    <!-- Bottom Dock: Panels 4-7 (Asset Browser, Console, Performance Monitor, Physics Debugger) -->
+    <section id="bottom-dock" class="panel">
+      <div class="dock-tabs" role="tablist">
+        <button class="tab active" data-tab="assets" type="button">Asset Browser</button>
+        <button class="tab" data-tab="console" type="button">Console (<span id="console-count">0</span>)</button>
+        <button class="tab" data-tab="perf" type="button">Performance Monitor</button>
+        <button class="tab" data-tab="physics" type="button">Physics Debugger</button>
+      </div>
+
+      <div id="tab-assets" class="dock-pane active">
+        <div class="asset-grid">
+          <div class="asset-card" data-veh="chopper">
+            <div class="asset-name">chopper.glb</div>
+            <div class="asset-meta">Motorcycle · 19 bones · 8 clips</div>
+            <span class="badge-ok">CONTRACT PASS</span>
+            <button class="btn-use-veh" data-veh="chopper" type="button">Load in Scene</button>
+          </div>
+          <div class="asset-card" data-veh="atv">
+            <div class="asset-name">atv.glb</div>
+            <div class="asset-meta">Quad ATV · 19 bones · 8 clips</div>
+            <span class="badge-ok">CONTRACT PASS</span>
+            <button class="btn-use-veh" data-veh="atv" type="button">Load in Scene</button>
+          </div>
+          <div class="asset-card upload">
+            <div class="asset-name">Import Project JSON</div>
+            <input id="file-import" type="file" accept=".json">
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-console" class="dock-pane">
+        <div class="console-bar">
+          <button id="btn-clear-console" type="button">Clear</button>
+          <span class="muted">Live engine &amp; editor log stream</span>
+        </div>
+        <ul id="console-list"></ul>
+      </div>
+
+      <div id="tab-perf" class="dock-pane">
+        <div class="perf-row">
+          <canvas id="perf-spark" width="320" height="72"></canvas>
+          <dl class="perf-metrics">
+            <div><dt>FPS</dt><dd id="pm-fps">—</dd></div>
+            <div><dt>Frame / Sim</dt><dd id="pm-ms">—</dd></div>
+            <div><dt>Draws / Tris</dt><dd id="pm-geom">—</dd></div>
+            <div><dt>WASM Heap</dt><dd id="pm-mem">—</dd></div>
+          </dl>
+        </div>
+      </div>
+
+      <div id="tab-physics" class="dock-pane">
+        <div class="phys-controls">
+          <label><input id="chk-phys-debug" type="checkbox"> Show Collider &amp; Vehicle Physics Overlays</label>
+          <span id="phys-status" class="muted">Edit mode — press Play to simulate live vehicle physics.</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./editor.js"></script>
+</body>
+</html>

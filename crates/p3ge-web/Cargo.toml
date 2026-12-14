@@ -10,6 +10,10 @@ description = "WebAssembly browser runtime, async GLB loader, ChaseCamera, and C
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+editor = ["dep:p3ge-editor"]
+
 [dependencies]
 p3ge-core.workspace = true
 
@@ -18,6 +22,7 @@ p3ge-ai.workspace = true
 p3ge-animation.workspace = true
 p3ge-assets.workspace = true
 p3ge-audio.workspace = true
+p3ge-editor = { workspace = true, optional = true }
 p3ge-math.workspace = true
 p3ge-physics.workspace = true
 p3ge-scene.workspace = true
@@ -31,6 +36,7 @@ js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "console",
     "Document",
+    "DomRect",
     "Element",
     "EventTarget",
     "HtmlCanvasElement",

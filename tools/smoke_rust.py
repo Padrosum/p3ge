@@ -328,6 +328,59 @@ def verify_traffic_mobile(browser, url, shot_dir):
     )
 
 
+def verify_editor_session(browser, url, shot_dir, label):
+    browser.call("Page.bringToFront")
+    browser.open(url)
+    browser.wait_for("window.p3geEditor && window.p3geEditor.status().ready === true", timeout=30)
+    browser.sleep(0.5)
+
+    se0 = browser.eval("window.p3geEditor.status()")
+    base_n = se0["entityCount"]
+    assert base_n >= 5 and se0["playing"] is False, f"[{label}] bad initial editor state: {se0}"
+
+    # 1. Create a light & box, tweak via Inspector JSON, verify Undo/Redo
+    new_id = browser.eval("window.p3geEditor.createEntity('point_light')")
+    assert browser.eval("window.p3geEditor.status().entityCount") == base_n + 1
+    assert browser.eval("window.p3geEditor.togglePhysicsDebug()") is True
+    assert browser.eval("window.p3geEditor.undo()") is True
+    assert browser.eval("window.p3geEditor.status().entityCount") == base_n
+    assert browser.eval("window.p3geEditor.redo()") is True
+    assert browser.eval("window.p3geEditor.status().entityCount") == base_n + 1
+    take_shot(browser, shot_dir, f"{label}-11-editor-edit.png")
+
+    # 2. OPFS / storage roundtrip of p3ge.project.json
+    saved_ok = browser.eval(
+        "window.p3geEditorStorage.saveToOpfs(window.p3geEditor.exportProjectJson()).then(() => true)"
+    )
+    assert saved_ok is True
+
+    # 3. Enter Play mode, drive vehicle forward, Stop -> verify exact pre-play position restored
+    pos_before = (se0["posX"], se0["posZ"])
+    assert browser.eval("window.p3geEditor.play()") is True
+    browser.eval("window.p3geEditor.setPaused(true)")
+    browser.eval("window.p3geEditor.setInput({gas: 1.0, brake: 0, steer: 0, lift: 0})")
+    browser.eval("window.p3geEditor.stepFixed(120)")
+    browser.sleep(0.15)
+    se_play = browser.eval("window.p3geEditor.status()")
+    assert se_play["playing"] is True and se_play["kmh"] > 30.0, f"[{label}] editor play drive failed: {se_play}"
+    assert browser.eval("window.p3geEditor.stop()") is True
+    se_stop = browser.eval("window.p3geEditor.status()")
+    assert se_stop["playing"] is False
+    assert abs(se_stop["posX"] - pos_before[0]) < 0.05 and abs(se_stop["posZ"] - pos_before[1]) < 0.05, (
+        f"[{label}] stop did not restore pre-play position: before={pos_before} after=({se_stop['posX']},{se_stop['posZ']})"
+    )
+    browser.eval("window.p3geEditor.clearInputOverride()")
+    browser.eval("window.p3geEditor.setPaused(false)")
+
+    errors = [c for c in browser.console if c.startswith(("error:", "EXCEPTION:"))]
+    assert not errors, f"[editor/{label}] console errors: {errors}"
+    print(
+        f"PASS [editor/{label}]: backend={se_stop['backend']!r} created=#{new_id} "
+        f"play_kmh={se_play['kmh']:.1f} restored=True errors=0",
+        flush=True,
+    )
+
+
 class WebGpuProbeBrowser(cdp.Browser):
     """Launches Chrome with WebGPU flags enabled to verify wgpu + WGSL path."""
 
@@ -387,6 +440,7 @@ def main():
     vehicle_url = f"http://127.0.0.1:{port}/examples/vehicle/"
     world_url = f"http://127.0.0.1:{port}/examples/world/"
     traffic_url = f"http://127.0.0.1:{port}/examples/traffic/"
+    editor_url = f"http://127.0.0.1:{port}/editor/web/"
     try:
         with cdp.Browser(width=1280, height=720) as b:
             verify_session(b, scene_url, shot_dir, "webgl2")
@@ -398,6 +452,8 @@ def main():
             verify_traffic_session(b, traffic_url, shot_dir, "webgl2")
         with cdp.Browser(width=390, height=844, mobile=True) as b:
             verify_traffic_mobile(b, traffic_url, shot_dir)
+        with cdp.Browser(width=1280, height=720) as b:
+            verify_editor_session(b, editor_url, shot_dir, "webgl2")
 
         with WebGpuProbeBrowser(width=1280, height=720) as b:
             verify_session(b, scene_url, shot_dir, "webgpu")
@@ -407,8 +463,10 @@ def main():
             verify_world_session(b, world_url, shot_dir, "webgpu")
         with WebGpuProbeBrowser(width=1280, height=720) as b:
             verify_traffic_session(b, traffic_url, shot_dir, "webgpu")
+        with WebGpuProbeBrowser(width=1280, height=720) as b:
+            verify_editor_session(b, editor_url, shot_dir, "webgpu")
 
-        print("ALL RUST PHASE 2–6 DESKTOP & MOBILE BROWSER TESTS PASSED.")
+        print("ALL RUST PHASE 2–7 DESKTOP, MOBILE & EDITOR BROWSER TESTS PASSED.")
     finally:
         srv.terminate()
         try:

@@ -420,6 +420,17 @@ name = "p3ge-core"
 version = "0.1.0"
 
 [[package]]
+name = "p3ge-editor"
+version = "0.1.0"
+dependencies = [
+ "p3ge-core",
+ "p3ge-math",
+ "p3ge-renderer",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "p3ge-math"
 version = "0.1.0"
 dependencies = [
@@ -482,6 +493,7 @@ dependencies = [
  "p3ge-assets",
  "p3ge-audio",
  "p3ge-core",
+ "p3ge-editor",
  "p3ge-math",
  "p3ge-physics",
  "p3ge-renderer",

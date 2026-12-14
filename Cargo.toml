@@ -13,6 +13,7 @@ members = [
     "crates/p3ge-audio",
     "crates/p3ge-renderer",
     "crates/p3ge-web",
+    "editor/p3ge-editor",
 ]
 
 [workspace.package]
@@ -34,6 +35,7 @@ p3ge-animation = { path = "crates/p3ge-animation" }
 p3ge-ai = { path = "crates/p3ge-ai" }
 p3ge-audio = { path = "crates/p3ge-audio" }
 p3ge-renderer = { path = "crates/p3ge-renderer" }
+p3ge-editor = { path = "editor/p3ge-editor" }
 
 glam = "0.34.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }

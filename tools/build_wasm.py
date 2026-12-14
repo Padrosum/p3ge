@@ -64,7 +64,38 @@ def main():
     if os.path.exists(bg_wasm):
         raw = open(bg_wasm, "rb").read()
         gz = gzip.compress(raw, compresslevel=9)
-        print(f"WASM bundle: {len(raw) / 1024:.1f} KiB raw, {len(gz) / 1024:.1f} KiB gzip -> {len(OUT_DIRS)} example pkg dirs")
+        print(f"Runtime WASM bundle: {len(raw) / 1024:.1f} KiB raw, {len(gz) / 1024:.1f} KiB gzip -> {len(OUT_DIRS)} example pkg dirs")
+
+    # Build separate Editor WASM bundle (`--features editor`) into editor/web/pkg/
+    editor_cmd = [
+        "cargo",
+        "build",
+        "--target",
+        "wasm32-unknown-unknown",
+        "-p",
+        "p3ge-web",
+        "--features",
+        "editor",
+    ]
+    if not debug:
+        editor_cmd.append("--release")
+    run(editor_cmd)
+    editor_dir = os.path.join(ROOT, "editor", "web", "pkg")
+    os.makedirs(editor_dir, exist_ok=True)
+    run([
+        "wasm-bindgen",
+        "--target",
+        "web",
+        "--no-typescript",
+        "--out-dir",
+        editor_dir,
+        wasm_path,
+    ])
+    ed_wasm = os.path.join(editor_dir, "p3ge_web_bg.wasm")
+    if os.path.exists(ed_wasm):
+        raw = open(ed_wasm, "rb").read()
+        gz = gzip.compress(raw, compresslevel=9)
+        print(f"Editor WASM bundle:  {len(raw) / 1024:.1f} KiB raw, {len(gz) / 1024:.1f} KiB gzip -> editor/web/pkg/")
 
 
 if __name__ == "__main__":

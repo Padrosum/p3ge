@@ -1,0 +1,15 @@
+[package]
+name = "p3ge-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Strict-MIT scene document, undo/redo history, 3D ray picking, gizmos, and project manifest for P3GE Browser Editor"
+
+[dependencies]
+p3ge-core.workspace = true
+p3ge-math.workspace = true
+p3ge-renderer.workspace = true
+serde.workspace = true
+serde_json.workspace = true
