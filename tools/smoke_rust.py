@@ -57,7 +57,8 @@ def verify_session(browser, url, shot_dir, label):
     browser.call("Page.bringToFront")
     browser.open(url)
     browser.wait_for("window.p3geRust && window.p3geRust.status().ready === true", timeout=30)
-    browser.sleep(1.0)
+    browser.call("Page.bringToFront")
+    browser.wait_for("window.p3geRust.status().frameCount >= 6 && window.p3geRust.status().fixedSteps >= 5", timeout=20)
 
     errors = [c for c in browser.console if c.startswith(("error:", "EXCEPTION:"))]
     assert not errors, f"[{label}] console errors: {errors}"
@@ -258,6 +259,75 @@ def verify_world_session(browser, url, shot_dir, label):
     )
 
 
+def verify_traffic_session(browser, url, shot_dir, label):
+    browser.call("Page.bringToFront")
+    browser.open(url)
+    browser.wait_for("window.p3geTraffic && window.p3geTraffic.status().ready === true", timeout=30)
+    browser.sleep(0.5)
+
+    st0 = browser.eval("window.p3geTraffic.status()")
+    assert st0["trafficCount"] == 28 and st0["magandaCount"] > 0, f"[{label}] traffic spawn mismatch: {st0}"
+    assert st0["crowdCount"] == 24, f"[{label}] crowd spawn mismatch: {st0}"
+
+    # 1. Autopilot drives through IDM traffic cleanly
+    browser.eval("window.p3geTraffic.setPaused(true)")
+    browser.eval("window.p3geTraffic.setAutopilot(true)")
+    browser.eval("window.p3geTraffic.stepFixed(180)")
+    browser.sleep(0.2)
+    st1 = browser.eval("window.p3geTraffic.status()")
+    assert st1["autopilot"] is True and st1["kmh"] > 35.0, f"[{label}] autopilot failed: {st1}"
+    assert st1["trackIdx"] > 0, f"[{label}] autopilot did not advance track: {st1}"
+
+    # 2. Horn SFX scares crowd + FM Radio cycles cleanly + Minimap snapshot works
+    browser.eval("window.p3geTraffic.honk()")
+    radios = [browser.eval("window.p3geTraffic.nextRadio()") for _ in range(4)]
+    assert radios == ["Rock FM", "Soft FM", "Gece FM", None], f"[{label}] radio cycle mismatch: {radios}"
+    snap = browser.eval("window.p3geTraffic.mapSnapshot()")
+    assert len(snap["cars"]) == 28 and len(snap["peds"]) == 24, f"[{label}] minimap snapshot mismatch"
+
+    take_shot(browser, shot_dir, f"{label}-09-traffic-ai.png")
+    browser.eval("window.p3geTraffic.setPaused(false)")
+
+    errors = [c for c in browser.console if c.startswith(("error:", "EXCEPTION:"))]
+    assert not errors, f"[traffic/{label}] console errors: {errors}"
+    print(
+        f"PASS [traffic/{label}]: backend={st1['backend']!r} kmh={st1['kmh']:.1f} "
+        f"cars={st1['trafficCount']}({st1['magandaCount']}M) peds={st1['crowdCount']} "
+        f"radio={radios[:3]} errors=0",
+        flush=True,
+    )
+
+
+def verify_traffic_mobile(browser, url, shot_dir):
+    browser.call("Page.bringToFront")
+    browser.open(url)
+    browser.wait_for("window.p3geTraffic && window.p3geTraffic.status().ready === true", timeout=30)
+    browser.sleep(0.5)
+
+    ori = browser.eval("window.p3geOrient")
+    assert ori["rot"] is True and ori["w"] == 844 and ori["h"] == 390, f"[mobile] orient mismatch: {ori}"
+    assert ori["touchVisible"] is True, f"[mobile] touch controls hidden: {ori}"
+    for mode in ("drag", "tilt", "buttons"):
+        assert browser.eval(f"window.p3geTouch.setMode('{mode}')") is True
+
+    browser.eval("window.p3geTraffic.setPaused(true)")
+    browser.eval("window.p3geTraffic.setAutopilot(true)")
+    browser.eval("window.p3geTraffic.stepFixed(120)")
+    browser.sleep(0.2)
+    sm = browser.eval("window.p3geTraffic.status()")
+    assert sm["kmh"] > 30.0, f"[mobile] vehicle did not drive: {sm}"
+    take_shot(browser, shot_dir, "mobile-10-traffic-portrait.png")
+    browser.eval("window.p3geTraffic.setPaused(false)")
+
+    errors = [c for c in browser.console if c.startswith(("error:", "EXCEPTION:"))]
+    assert not errors, f"[traffic/mobile] console errors: {errors}"
+    print(
+        f"PASS [traffic/mobile]: rot={ori['rot']} size={ori['w']}x{ori['h']} "
+        f"touch={ori['touchVisible']} kmh={sm['kmh']:.1f} errors=0",
+        flush=True,
+    )
+
+
 class WebGpuProbeBrowser(cdp.Browser):
     """Launches Chrome with WebGPU flags enabled to verify wgpu + WGSL path."""
 
@@ -316,6 +386,7 @@ def main():
     scene_url = f"http://127.0.0.1:{port}/examples/scene/"
     vehicle_url = f"http://127.0.0.1:{port}/examples/vehicle/"
     world_url = f"http://127.0.0.1:{port}/examples/world/"
+    traffic_url = f"http://127.0.0.1:{port}/examples/traffic/"
     try:
         with cdp.Browser(width=1280, height=720) as b:
             verify_session(b, scene_url, shot_dir, "webgl2")
@@ -323,6 +394,10 @@ def main():
             verify_vehicle_session(b, vehicle_url, shot_dir, "webgl2")
         with cdp.Browser(width=1280, height=720) as b:
             verify_world_session(b, world_url, shot_dir, "webgl2")
+        with cdp.Browser(width=1280, height=720) as b:
+            verify_traffic_session(b, traffic_url, shot_dir, "webgl2")
+        with cdp.Browser(width=390, height=844, mobile=True) as b:
+            verify_traffic_mobile(b, traffic_url, shot_dir)
 
         with WebGpuProbeBrowser(width=1280, height=720) as b:
             verify_session(b, scene_url, shot_dir, "webgpu")
@@ -330,8 +405,10 @@ def main():
             verify_vehicle_session(b, vehicle_url, shot_dir, "webgpu")
         with WebGpuProbeBrowser(width=1280, height=720) as b:
             verify_world_session(b, world_url, shot_dir, "webgpu")
+        with WebGpuProbeBrowser(width=1280, height=720) as b:
+            verify_traffic_session(b, traffic_url, shot_dir, "webgpu")
 
-        print("ALL RUST PHASE 2, PHASE 3, PHASE 4 & PHASE 5 BROWSER TESTS PASSED.")
+        print("ALL RUST PHASE 2–6 DESKTOP & MOBILE BROWSER TESTS PASSED.")
     finally:
         srv.terminate()
         try:

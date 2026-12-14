@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>P3GE Rust Runtime — Phase 6 Traffic, Crowd, Audio &amp; Mobile HUD</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main id="viewport-shell">
+    <canvas id="p3ge-canvas" aria-label="P3GE Traffic Viewport"></canvas>
+
+    <header class="bar top-bar" aria-label="Traffic Controls">
+      <div class="brand">
+        <span class="badge">P3GE</span>
+        <span class="title">Traffic &amp; Audio · Phase 6</span>
+        <span id="stat-state" class="state booting">INIT</span>
+      </div>
+      <div class="controls">
+        <button id="btn-auto" type="button">Autopilot (P)</button>
+        <button id="btn-honk" type="button">Horn (H)</button>
+        <button id="btn-radio" type="button">Radio: OFF</button>
+        <button id="btn-map" type="button">Map (M)</button>
+        <div class="seg" role="group" aria-label="Touch Mode">
+          <button id="btn-tm-buttons" class="active" type="button">Buttons</button>
+          <button id="btn-tm-drag" type="button">Drag</button>
+          <button id="btn-tm-tilt" type="button">Tilt</button>
+        </div>
+        <button id="btn-reset" type="button">Reset (R)</button>
+      </div>
+    </header>
+
+    <div id="bubble-bar" hidden aria-live="polite"></div>
+
+    <aside id="minimap-wrap" aria-label="Minimap">
+      <canvas id="minimap-canvas" width="168" height="128"></canvas>
+      <span class="map-label">MINIMAP (M)</span>
+    </aside>
+
+    <aside class="cluster" aria-label="Driving & AI Telemetry">
+      <div class="speed-row">
+        <span id="hud-kmh" class="kmh">0</span>
+        <div class="speed-meta">
+          <span class="unit">KM/H</span>
+          <span id="hud-gear" class="gear">1</span>
+        </div>
+      </div>
+      <div class="rpm-track"><div id="hud-rpm-fill" class="rpm-fill"></div></div>
+      <div class="sub-metrics">
+        <span>TRAFFIC <strong id="hud-traffic">0</strong></span>
+        <span>CROWD <strong id="hud-crowd">0</strong></span>
+        <span>RADIO <strong id="hud-radio">OFF</strong></span>
+        <span>AUDIO <strong id="hud-hz">0 Hz</strong></span>
+      </div>
+    </aside>
+
+    <div id="touch-controls" hidden aria-label="Mobile Touch Controls">
+      <div class="touch-left">
+        <button id="tc-left" class="tc-btn" type="button">◀</button>
+        <button id="tc-right" class="tc-btn" type="button">▶</button>
+        <div id="tc-drag-pad" class="tc-drag" hidden>DRAG STEER</div>
+      </div>
+      <div class="touch-right">
+        <button id="tc-brake" class="tc-btn brake" type="button">BRAKE</button>
+        <button id="tc-gas" class="tc-btn gas" type="button">GAS</button>
+      </div>
+    </div>
+
+    <section class="bar bottom-bar" aria-label="Runtime Status">
+      <dl class="metrics">
+        <div><dt>Backend</dt><dd id="stat-backend">—</dd></div>
+        <div><dt>FPS</dt><dd id="stat-fps">—</dd></div>
+        <div><dt>Traffic / Maganda</dt><dd id="stat-ai">—</dd></div>
+        <div><dt>Draws / Tris</dt><dd id="stat-geom">—</dd></div>
+        <div><dt>Orient</dt><dd id="stat-orient">—</dd></div>
+      </dl>
+      <p class="hint">WASD drive · P autopilot · H horn (scares crowd) · Q radio · M big map · R reset</p>
+    </section>
+
+    <div id="error-banner" hidden role="alert"></div>
+  </main>
+
+  <script type="module" src="./boot.js"></script>
+</body>
+</html>

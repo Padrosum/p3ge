@@ -615,12 +615,16 @@ mod runtime {
 }
 
 #[cfg(target_arch = "wasm32")]
+mod traffic_demo;
+#[cfg(target_arch = "wasm32")]
 mod vehicle_demo;
 #[cfg(target_arch = "wasm32")]
 mod world_demo;
 
 #[cfg(target_arch = "wasm32")]
 pub use runtime::start_p3ge_scene;
+#[cfg(target_arch = "wasm32")]
+pub use traffic_demo::start_p3ge_traffic;
 #[cfg(target_arch = "wasm32")]
 pub use vehicle_demo::start_p3ge_vehicle;
 #[cfg(target_arch = "wasm32")]

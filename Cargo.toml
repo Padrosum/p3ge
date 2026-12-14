@@ -9,6 +9,8 @@ members = [
     "crates/p3ge-physics",
     "crates/p3ge-vehicle",
     "crates/p3ge-animation",
+    "crates/p3ge-ai",
+    "crates/p3ge-audio",
     "crates/p3ge-renderer",
     "crates/p3ge-web",
 ]
@@ -29,6 +31,8 @@ p3ge-world = { path = "crates/p3ge-world" }
 p3ge-physics = { path = "crates/p3ge-physics" }
 p3ge-vehicle = { path = "crates/p3ge-vehicle" }
 p3ge-animation = { path = "crates/p3ge-animation" }
+p3ge-ai = { path = "crates/p3ge-ai" }
+p3ge-audio = { path = "crates/p3ge-audio" }
 p3ge-renderer = { path = "crates/p3ge-renderer" }
 
 glam = "0.34.3"

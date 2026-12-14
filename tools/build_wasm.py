@@ -16,6 +16,7 @@ OUT_DIRS = [
     os.path.join(ROOT, "examples", "scene", "pkg"),
     os.path.join(ROOT, "examples", "vehicle", "pkg"),
     os.path.join(ROOT, "examples", "world", "pkg"),
+    os.path.join(ROOT, "examples", "traffic", "pkg"),
 ]
 
 

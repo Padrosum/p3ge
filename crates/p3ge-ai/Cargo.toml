@@ -1,0 +1,15 @@
+[package]
+name = "p3ge-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Simulation AI for P3GE: IDM traffic with signals & maganda drivers, panic/bubble crowd, and pure-pursuit autopilot"
+
+[dependencies]
+p3ge-core.workspace = true
+p3ge-math.workspace = true
+p3ge-physics.workspace = true
+p3ge-vehicle.workspace = true
+p3ge-world.workspace = true

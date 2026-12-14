@@ -1,0 +1,25 @@
+[package]
+name = "p3ge-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Procedural WebAudio engine sound, SFX, FM radio, and Web Speech TTS for P3GE"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = [
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "BiquadFilterNode",
+    "BiquadFilterType",
+    "GainNode",
+    "OscillatorNode",
+    "OscillatorType",
+    "SpeechSynthesis",
+    "SpeechSynthesisUtterance",
+    "Window",
+] }

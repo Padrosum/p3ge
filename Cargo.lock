@@ -377,6 +377,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "p3ge-ai"
+version = "0.1.0"
+dependencies = [
+ "p3ge-core",
+ "p3ge-math",
+ "p3ge-physics",
+ "p3ge-vehicle",
+ "p3ge-world",
+]
+
+[[package]]
 name = "p3ge-animation"
 version = "0.1.0"
 dependencies = [
@@ -394,6 +405,14 @@ dependencies = [
  "p3ge-math",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "p3ge-audio"
+version = "0.1.0"
+dependencies = [
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -458,8 +477,10 @@ name = "p3ge-web"
 version = "0.1.0"
 dependencies = [
  "js-sys",
+ "p3ge-ai",
  "p3ge-animation",
  "p3ge-assets",
+ "p3ge-audio",
  "p3ge-core",
  "p3ge-math",
  "p3ge-physics",
