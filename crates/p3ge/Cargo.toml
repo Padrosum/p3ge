@@ -1,0 +1,24 @@
+[package]
+name = "p3ge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Umbrella toolkit crate for Padros' 3D Game Engine (P3GE)"
+
+[dependencies]
+p3ge-core.workspace = true
+p3ge-math.workspace = true
+p3ge-assets.workspace = true
+p3ge-scene.workspace = true
+p3ge-world.workspace = true
+p3ge-physics.workspace = true
+p3ge-vehicle.workspace = true
+p3ge-animation.workspace = true
+p3ge-ai.workspace = true
+p3ge-audio.workspace = true
+p3ge-renderer.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+p3ge-web.workspace = true

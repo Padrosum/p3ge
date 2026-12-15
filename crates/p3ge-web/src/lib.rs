@@ -614,6 +614,8 @@ mod runtime {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub mod app_runner;
 #[cfg(all(target_arch = "wasm32", feature = "editor"))]
 mod editor_demo;
 #[cfg(target_arch = "wasm32")]
@@ -625,6 +627,8 @@ mod vehicle_demo;
 #[cfg(target_arch = "wasm32")]
 mod world_demo;
 
+#[cfg(target_arch = "wasm32")]
+pub use app_runner::{run_p3ge_game, GameContext, P3geGame};
 #[cfg(all(target_arch = "wasm32", feature = "editor"))]
 pub use editor_demo::start_p3ge_editor;
 #[cfg(target_arch = "wasm32")]

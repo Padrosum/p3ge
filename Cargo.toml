@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/p3ge",
     "crates/p3ge-core",
     "crates/p3ge-math",
     "crates/p3ge-assets",
@@ -25,6 +26,7 @@ authors = ["Adrian Padros"]
 
 [workspace.dependencies]
 p3ge-core = { path = "crates/p3ge-core" }
+p3ge-web = { path = "crates/p3ge-web" }
 p3ge-math = { path = "crates/p3ge-math" }
 p3ge-assets = { path = "crates/p3ge-assets" }
 p3ge-scene = { path = "crates/p3ge-scene" }

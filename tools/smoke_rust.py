@@ -474,7 +474,8 @@ def verify_exported_bundle(editor_url, shot_dir):
                     assert st0["worldPreset"] == "custom_json", f"[export/{label}] expected custom_json, got {st0}"
                     assert st0["assetValid"] is True
                     b.eval("window.p3geRust.setInput(1.0, 0.0, 0.0, 0.0)")
-                    b.sleep(1.2)
+                    b.call("Page.bringToFront")
+                    b.wait_for("window.p3geRust.status().fixedSteps >= 60 && window.p3geRust.status().kmh > 15.0", timeout=15)
                     st1 = b.eval("window.p3geRust.status()")
                     assert st1["kmh"] > 15.0, f"[export/{label}] vehicle did not drive: {st1}"
                     take_shot(b, shot_dir, f"{label}-12-export-desktop.png")

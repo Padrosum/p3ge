@@ -1,5 +1,8 @@
 //! Core engine primitives: fixed-timestep accumulator, deterministic Mulberry32 PRNG,
-//! frame timing metrics, and runtime status snapshots.
+//! unified input & action mapping, frame timing metrics, and runtime status snapshots.
+
+pub mod input;
+pub use input::{ActionMap, InputState};
 
 /// Version string reported by P3GE runtime status APIs.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
