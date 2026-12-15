@@ -3,7 +3,9 @@
 pub mod camera;
 pub mod frustum;
 pub mod graph;
+pub mod project;
 
 pub use camera::{CameraFrame, CameraMode, CameraTarget, ChaseCamera};
 pub use frustum::{BoundingBox, BoundingSphere, Frustum};
 pub use graph::{NodeId, SceneGraph, SceneNode, Transform};
+pub use project::{EntityKind, ProjectManifest, SceneDocument, SceneEntity};

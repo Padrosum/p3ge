@@ -60,6 +60,15 @@ def main():
             shutil.rmtree(extra)
         shutil.copytree(primary_dir, extra)
 
+    runtime_export_dir = os.path.join(ROOT, "editor", "web", "runtime_pkg")
+    if os.path.exists(runtime_export_dir):
+        shutil.rmtree(runtime_export_dir)
+    shutil.copytree(primary_dir, runtime_export_dir)
+    shutil.copy2(
+        os.path.join(ROOT, "THIRD_PARTY_LICENSES.md"),
+        os.path.join(runtime_export_dir, "THIRD_PARTY_LICENSES.md"),
+    )
+
     bg_wasm = os.path.join(primary_dir, "p3ge_web_bg.wasm")
     if os.path.exists(bg_wasm):
         raw = open(bg_wasm, "rb").read()

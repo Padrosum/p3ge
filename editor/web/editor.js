@@ -264,6 +264,35 @@ async function main() {
     a.download = "p3ge.project.json";
     a.click();
   });
+
+  async function buildStaticExportZipBytes() {
+    const sources = [
+      { url: "./runtime_pkg/p3ge_web.js", path: "pkg/p3ge_web.js" },
+      { url: "./runtime_pkg/p3ge_web_bg.wasm", path: "pkg/p3ge_web_bg.wasm" },
+      { url: "./runtime_pkg/THIRD_PARTY_LICENSES.md", path: "THIRD_PARTY_LICENSES.md" },
+      { url: "../../examples/drive/assets/chopper.glb", path: "assets/chopper.glb" },
+      { url: "../../examples/drive/assets/atv.glb", path: "assets/atv.glb" },
+    ];
+    const files = await Promise.all(
+      sources.map(async (s) => {
+        const resp = await fetch(s.url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching ${s.url}`);
+        return { path: s.path, bytes: new Uint8Array(await resp.arrayBuffer()) };
+      })
+    );
+    return window.p3geEditor.buildExportZip(files);
+  }
+  window.p3geEditorExportZip = buildStaticExportZipBytes;
+
+  el("btn-export-zip").addEventListener("click", async () => {
+    const zipBytes = await buildStaticExportZipBytes();
+    const blob = new Blob([zipBytes], { type: "application/zip" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "p3ge-game-export.zip";
+    a.click();
+    refreshPanels(true);
+  });
   el("file-import").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;

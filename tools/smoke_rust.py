@@ -10,14 +10,17 @@ determinism, captures visual screenshots, and enforces zero console errors.
 Usage:
   python3 tools/smoke_rust.py [--shot-dir <dir>]
 """
+import base64
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+import zipfile
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
@@ -381,6 +384,114 @@ def verify_editor_session(browser, url, shot_dir, label):
     )
 
 
+def verify_exported_bundle(editor_url, shot_dir):
+    # 1. Open Editor, add an extra box, and export static .zip via window.p3geEditorExportZip()
+    with cdp.Browser(width=1280, height=720) as b:
+        b.call("Page.bringToFront")
+        b.open(editor_url)
+        b.wait_for("Boolean(window.p3geEditor && window.p3geEditorExportZip)", timeout=20)
+        b.call("Page.bringToFront")
+        b.eval("window.p3geEditor.createEntity('prop_box')")
+        b64_zip = b.eval(
+            """window.p3geEditorExportZip().then((u8) => {
+                let bin = "";
+                const chunk = 0x8000;
+                for (let i = 0; i < u8.length; i += chunk) {
+                    bin += String.fromCharCode(...u8.subarray(i, i + chunk));
+                }
+                return btoa(bin);
+            })"""
+        )
+        zip_bytes = base64.b64decode(b64_zip)
+
+    with tempfile.TemporaryDirectory(prefix="p3ge-export-") as export_dir:
+        zip_path = os.path.join(export_dir, "game.zip")
+        with open(zip_path, "wb") as f:
+            f.write(zip_bytes)
+        extract_dir = os.path.join(export_dir, "site")
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = set(zf.namelist())
+            for req in [
+                "index.html",
+                "p3ge.project.json",
+                "pkg/p3ge_web.js",
+                "pkg/p3ge_web_bg.wasm",
+                "assets/chopper.glb",
+                "assets/atv.glb",
+                "THIRD_PARTY_LICENSES.md",
+            ]:
+                assert req in names, f"Missing {req} in exported zip: {names}"
+            zf.extractall(extract_dir)
+
+        js_glue = open(os.path.join(extract_dir, "pkg", "p3ge_web.js"), "r", encoding="utf-8").read()
+        assert "start_p3ge_editor" not in js_glue, "Exported JS glue must not contain editor bindings!"
+        assert "start_p3ge_project" in js_glue, "Exported JS glue missing start_p3ge_project!"
+
+        runtime_wasm = os.path.join(ROOT, "examples", "scene", "pkg", "p3ge_web_bg.wasm")
+        exported_wasm = os.path.join(extract_dir, "pkg", "p3ge_web_bg.wasm")
+        assert os.path.getsize(exported_wasm) == os.path.getsize(runtime_wasm), (
+            "Exported WASM size does not match runtime-only WASM!"
+        )
+
+        # 2. Serve extracted static directory independently and run on desktop (WebGL2 + WebGPU) & mobile
+        exp_port = random.randint(19100, 19900)
+        exp_srv = subprocess.Popen(
+            [sys.executable, "-m", "http.server", str(exp_port), "--bind", "127.0.0.1"],
+            cwd=extract_dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            exp_url = f"http://127.0.0.1:{exp_port}/"
+            for label, ctor in [
+                ("webgl2", lambda: cdp.Browser(width=1280, height=720)),
+                ("webgpu", lambda: WebGpuProbeBrowser(width=1280, height=720)),
+            ]:
+                with ctor() as b:
+                    b.call("Page.bringToFront")
+                    b.open(exp_url)
+                    b.wait_for("Boolean(window.p3geRust && window.p3geRust.status().ready)", timeout=20)
+                    b.call("Page.bringToFront")
+                    st0 = b.eval("window.p3geRust.status()")
+                    assert st0["entityCount"] == 6, f"[export/{label}] expected 6 entities, got {st0}"
+                    assert st0["assetValid"] is True
+                    b.eval("window.p3geRust.setInput(1.0, 0.0, 0.0, 0.0)")
+                    b.sleep(1.2)
+                    st1 = b.eval("window.p3geRust.status()")
+                    assert st1["kmh"] > 15.0, f"[export/{label}] vehicle did not drive: {st1}"
+                    take_shot(b, shot_dir, f"{label}-12-export-desktop.png")
+                    errs = [c for c in b.console if c.startswith(("error:", "EXCEPTION:"))]
+                    assert not errs, f"[export/{label}] console errors: {errs}"
+                    print(
+                        f"PASS [export/{label}]: backend={st1['backend']!r} "
+                        f"entities={st1['entityCount']} kmh={st1['kmh']:.1f} errors=0",
+                        flush=True,
+                    )
+
+            with cdp.Browser(width=390, height=844, mobile=True) as b:
+                b.call("Page.bringToFront")
+                b.open(exp_url)
+                b.wait_for("Boolean(window.p3geRust && window.p3geRust.status().ready)", timeout=20)
+                b.call("Page.bringToFront")
+                st_m = b.eval("window.p3geRust.status()")
+                assert st_m["entityCount"] == 6
+                take_shot(b, shot_dir, "mobile-13-export-portrait.png")
+                errs = [c for c in b.console if c.startswith(("error:", "EXCEPTION:"))]
+                assert not errs, f"[export/mobile] console errors: {errs}"
+                print(
+                    f"PASS [export/mobile]: backend={st_m['backend']!r} "
+                    f"size={st_m['width']}x{st_m['height']} errors=0",
+                    flush=True,
+                )
+        finally:
+            exp_srv.terminate()
+            try:
+                exp_srv.wait(5)
+            except subprocess.TimeoutExpired:
+                exp_srv.kill()
+                exp_srv.wait(5)
+
+
 class WebGpuProbeBrowser(cdp.Browser):
     """Launches Chrome with WebGPU flags enabled to verify wgpu + WGSL path."""
 
@@ -466,7 +577,9 @@ def main():
         with WebGpuProbeBrowser(width=1280, height=720) as b:
             verify_editor_session(b, editor_url, shot_dir, "webgpu")
 
-        print("ALL RUST PHASE 2–7 DESKTOP, MOBILE & EDITOR BROWSER TESTS PASSED.")
+        verify_exported_bundle(editor_url, shot_dir)
+
+        print("ALL RUST PHASE 2–8 DESKTOP, MOBILE, EDITOR & EXPORT BROWSER TESTS PASSED.")
     finally:
         srv.terminate()
         try:

@@ -7,7 +7,8 @@ use p3ge_animation::{CpuSkinner, RiderAnimator, SkinnedVertex};
 use p3ge_assets::{load_glb_bytes, validate_vehicle_asset, LoadedGlb};
 use p3ge_core::{FixedTimestep, FrameMetrics, RuntimeStatus};
 use p3ge_editor::{
-    pick_entity, screen_to_ray, EditorSession, EntityKind, GizmoMode, ProjectManifest, SceneEntity,
+    build_zip_archive, generate_exported_index_html, pick_entity, screen_to_ray, EditorSession,
+    EntityKind, GizmoMode, ProjectManifest, SceneEntity,
 };
 use p3ge_math::{look_at_rh, perspective_rh_gl, perspective_rh_webgpu, Vec3};
 use p3ge_renderer::environment::{GpuPointLight, GrassSystem};
@@ -770,6 +771,47 @@ fn expose_editor_api(state: &Rc<RefCell<EditorApp>>, window: &Window) {
                 .unwrap_or_else(|_| String::from("{}"))
         });
         let _ = js_sys::Reflect::set(&api, &"exportProjectJson".into(), f.as_ref());
+        f.forget();
+    }
+    {
+        let st = Rc::clone(state);
+        let f = Closure::<dyn FnMut(js_sys::Array) -> js_sys::Uint8Array>::new(
+            move |extra_files: js_sys::Array| {
+                let mut s = st.borrow_mut();
+                let manifest = s.session.manifest.clone();
+                let html = generate_exported_index_html(&manifest);
+                let json = manifest
+                    .to_json_pretty()
+                    .unwrap_or_else(|_| String::from("{}"));
+
+                let mut owned: Vec<(String, Vec<u8>)> = Vec::with_capacity(extra_files.length() as usize + 2);
+                owned.push((String::from("index.html"), html.into_bytes()));
+                owned.push((String::from("p3ge.project.json"), json.into_bytes()));
+
+                for item in extra_files.iter() {
+                    if let (Ok(p), Ok(b)) = (
+                        js_sys::Reflect::get(&item, &JsValue::from_str("path")),
+                        js_sys::Reflect::get(&item, &JsValue::from_str("bytes")),
+                    ) {
+                        if let Some(path) = p.as_string() {
+                            let bytes = js_sys::Uint8Array::new(&b).to_vec();
+                            owned.push((path, bytes));
+                        }
+                    }
+                }
+
+                let refs: Vec<(&str, &[u8])> =
+                    owned.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+                let zip_bytes = build_zip_archive(&refs);
+                s.session.log(
+                    "info",
+                    "Export",
+                    format!("Exported static web bundle ({} files, {} KiB)", refs.len(), zip_bytes.len() / 1024),
+                );
+                js_sys::Uint8Array::from(zip_bytes.as_slice())
+            },
+        );
+        let _ = js_sys::Reflect::set(&api, &"buildExportZip".into(), f.as_ref());
         f.forget();
     }
     {

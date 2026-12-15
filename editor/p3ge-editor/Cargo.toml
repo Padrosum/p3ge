@@ -11,5 +11,6 @@ description = "Strict-MIT scene document, undo/redo history, 3D ray picking, giz
 p3ge-core.workspace = true
 p3ge-math.workspace = true
 p3ge-renderer.workspace = true
+p3ge-scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true

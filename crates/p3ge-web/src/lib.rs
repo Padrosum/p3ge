@@ -617,6 +617,8 @@ mod runtime {
 #[cfg(all(target_arch = "wasm32", feature = "editor"))]
 mod editor_demo;
 #[cfg(target_arch = "wasm32")]
+mod project_demo;
+#[cfg(target_arch = "wasm32")]
 mod traffic_demo;
 #[cfg(target_arch = "wasm32")]
 mod vehicle_demo;
@@ -625,6 +627,8 @@ mod world_demo;
 
 #[cfg(all(target_arch = "wasm32", feature = "editor"))]
 pub use editor_demo::start_p3ge_editor;
+#[cfg(target_arch = "wasm32")]
+pub use project_demo::start_p3ge_project;
 #[cfg(target_arch = "wasm32")]
 pub use runtime::start_p3ge_scene;
 #[cfg(target_arch = "wasm32")]

@@ -426,6 +426,7 @@ dependencies = [
  "p3ge-core",
  "p3ge-math",
  "p3ge-renderer",
+ "p3ge-scene",
  "serde",
  "serde_json",
 ]
@@ -469,6 +470,8 @@ version = "0.1.0"
 dependencies = [
  "p3ge-assets",
  "p3ge-math",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -10,3 +10,5 @@ description = "Scene graph, frustum culling, and P3GE ChaseCamera (chase/orbit/t
 [dependencies]
 p3ge-assets.workspace = true
 p3ge-math.workspace = true
+serde.workspace = true
+serde_json.workspace = true

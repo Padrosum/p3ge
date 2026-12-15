@@ -5,10 +5,12 @@
 //! RGB transform gizmos, Play/Stop snapshot restoration, and structured console logging.
 
 pub mod document;
+pub mod exporter;
 pub mod history;
 pub mod picking;
 
 pub use document::{EntityKind, ProjectManifest, SceneDocument, SceneEntity};
+pub use exporter::{build_zip_archive, generate_exported_index_html};
 pub use history::{EditorCommand, UndoStack};
 pub use picking::{pick_entity, push_gizmo_draws, ray_aabb_hit, screen_to_ray, GizmoMode, Ray};
 
