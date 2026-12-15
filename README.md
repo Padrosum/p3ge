@@ -1,5 +1,9 @@
 # P3GE — Padros' 3D Game Engine
 
+<p align="center">
+  <img src="docs/assets/p3ge-logo.png" alt="P3GE Logo" width="160" />
+</p>
+
 Tarayıcıda ve mobilde **derleme/paketleyici olmadan** çalışan, `three.js` + kodla üretilen **Blender** varlık hattına dayalı açık kaynaklı 3B web oyun motoru.
 
 Maganda Motoriçe (PMG) projesinden bağımsız, yeniden kullanılabilir altyapı olarak ayrıştırılmıştır. Bu motorla yapılan oyun: [Maganda Motoriçe](https://motoricem.org/).
