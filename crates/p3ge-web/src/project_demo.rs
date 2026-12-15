@@ -8,7 +8,8 @@ use core::cell::RefCell;
 use p3ge_animation::{CpuSkinner, RiderAnimator, SkinnedVertex};
 use p3ge_assets::{load_glb_bytes, validate_vehicle_asset, LoadedGlb};
 use p3ge_core::{FixedTimestep, FrameMetrics, RuntimeStatus};
-use p3ge_math::Vec3;
+use p3ge_math::{Quat, Vec3};
+use p3ge_physics::{RigidBody, RigidWorld};
 use p3ge_renderer::environment::{GpuPointLight, GrassSystem};
 use p3ge_renderer::quality::QualityTier;
 use p3ge_renderer::scene_mesh::{build_drive_circuit_buffer, MeshVertex};
@@ -67,6 +68,7 @@ struct ProjectApp {
     grass: GrassSystem,
     extra_scratch: Vec<ExtraDraw>,
     lights_scratch: Vec<GpuPointLight>,
+    rigid_world: RigidWorld,
     manifest: ProjectManifest,
     spawn_pos: [f32; 3],
     spawn_yaw_deg: f32,
@@ -96,8 +98,47 @@ impl ProjectApp {
             anim.update(0.0, 0.0, &w, &mut self.graph);
         }
         self.upload_skinned_meshes();
+        self.rebuild_rigid_world();
         self.camera.reset();
         self.snap_camera = true;
+    }
+
+    fn rebuild_rigid_world(&mut self) {
+        self.rigid_world.clear();
+        for ent in &self.manifest.startup_scene.entities {
+            if !ent.visible {
+                continue;
+            }
+            match ent.kind {
+                EntityKind::PropBox => {
+                    let r = Quat::from_rotation_y(ent.rotation_deg[1].to_radians())
+                        * Quat::from_rotation_x(ent.rotation_deg[0].to_radians())
+                        * Quat::from_rotation_z(ent.rotation_deg[2].to_radians());
+                    let he = Vec3::new(
+                        (ent.scale[0].abs() * 0.5).max(0.1),
+                        (ent.scale[1].abs() * 0.5).max(0.1),
+                        (ent.scale[2].abs() * 0.5).max(0.1),
+                    );
+                    self.rigid_world.add_body(RigidBody::new_box(
+                        ent.id,
+                        Vec3::from_array(ent.position),
+                        r,
+                        he,
+                        18.0,
+                    ));
+                }
+                EntityKind::PropSphere => {
+                    let rad = (ent.scale[0].max(ent.scale[1]).max(ent.scale[2]) * 0.5).max(0.1);
+                    self.rigid_world.add_body(RigidBody::new_sphere(
+                        ent.id,
+                        Vec3::from_array(ent.position),
+                        rad,
+                        12.0,
+                    ));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn upload_skinned_meshes(&mut self) {
@@ -171,6 +212,23 @@ impl ProjectApp {
                 self.vehicle.hit_wall(-nz, nx);
             }
         }
+        // Collide vehicle against dynamic rigid-body props and step RigidWorld
+        let v_vx = -self.vehicle.yaw.sin() * self.vehicle.speed;
+        let v_vz = -self.vehicle.yaw.cos() * self.vehicle.speed;
+        let fb = self.rigid_world.collide_vehicle(
+            self.vehicle.x,
+            self.vehicle.y,
+            self.vehicle.z,
+            self.vehicle.spec.collide_r,
+            v_vx,
+            v_vz,
+        );
+        if fb.hit_count > 0 {
+            self.vehicle.x += fb.push_x;
+            self.vehicle.z += fb.push_z;
+            self.vehicle.speed *= fb.speed_scale;
+        }
+        self.rigid_world.step(dt as f32, &mut self.world);
     }
 
     fn build_scene_extras(&mut self) {
@@ -191,18 +249,31 @@ impl ProjectApp {
                     ));
                 }
                 EntityKind::PropSphere => {
+                    let model = self
+                        .rigid_world
+                        .get(ent.id)
+                        .map(|b| b.model_matrix())
+                        .unwrap_or_else(|| ent.model_matrix());
                     self.extra_scratch.push(ExtraDraw {
                         shape: ExtraShape::Sphere,
-                        model: ent.model_matrix(),
+                        model,
                         color: ent.color,
                         roughness: ent.roughness,
                         emissive: ent.emissive,
                     });
                 }
                 EntityKind::PropBox | EntityKind::ColliderWall | EntityKind::ColliderCurb => {
+                    let model = if ent.kind == EntityKind::PropBox {
+                        self.rigid_world
+                            .get(ent.id)
+                            .map(|b| b.model_matrix())
+                            .unwrap_or_else(|| ent.model_matrix())
+                    } else {
+                        ent.model_matrix()
+                    };
                     self.extra_scratch.push(ExtraDraw {
                         shape: ExtraShape::Box,
-                        model: ent.model_matrix(),
+                        model,
                         color: ent.color,
                         roughness: ent.roughness,
                         emissive: ent.emissive,
@@ -588,6 +659,7 @@ pub fn start_p3ge_project(canvas_id: &str, project_url: &str) -> js_sys::Promise
             grass: GrassSystem::default(),
             extra_scratch: Vec::with_capacity(64),
             lights_scratch: Vec::with_capacity(8),
+            rigid_world: RigidWorld::default(),
             manifest,
             spawn_pos,
             spawn_yaw_deg,

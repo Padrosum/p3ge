@@ -339,6 +339,16 @@ impl RiderAnimator {
                 l.accumulate(self.time, w as f32, graph);
             }
         }
+        // Subtle procedural breathing & speed vibration on Head/Neck if present
+        if let Some(head_id) = graph.find_by_name("Head") {
+            if let Some(node) = graph.get_mut(head_id) {
+                let speed_norm = (speed_mps.abs() / 35.0).clamp(0.0, 1.0);
+                let pitch = (self.time * 2.4).sin() * 0.018 + (self.time * 18.0).sin() * 0.008 * speed_norm;
+                let roll = (self.time * 1.7).cos() * 0.012;
+                let micro = Quat::from_rotation_x(pitch) * Quat::from_rotation_z(roll);
+                node.local.rotation = (node.local.rotation * micro).normalize();
+            }
+        }
         graph.update_world_transforms();
     }
 }

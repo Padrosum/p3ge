@@ -3,10 +3,14 @@
 
 pub mod body;
 pub mod ragdoll;
+pub mod rigidbody;
 pub mod spatial;
 
 pub use body::{Body, BodyColors, BodyHit, BodyLimbDraw, BodyPart, BodyPoseParams, Joint, JOINT_COUNT};
 pub use ragdoll::RiderRagdoll;
+pub use rigidbody::{
+    RigidBody, RigidHit, RigidShape, RigidWorld, TriggerEvent, TriggerVolume, VehicleRigidFeedback,
+};
 pub use spatial::{
     ray_capsule, CollisionEvent, DebugDrawItem, DebugShape, PhysicsDebugDraw, SpatialHashGrid,
     DYNAMIC_CELL_SIZE,
@@ -16,7 +20,7 @@ pub use spatial::{
 mod tests {
     use super::*;
     use p3ge_assets::load_glb_bytes;
-    use p3ge_math::Vec3;
+    use p3ge_math::{Quat, Vec3};
     use p3ge_scene::SceneGraph;
     use p3ge_world::{RoundedRect, World, WorldData};
     use std::path::PathBuf;
@@ -105,5 +109,53 @@ mod tests {
         assert!(!ragdoll.active);
         let arm = graph.find_by_name("Rider_Armature").unwrap();
         assert!(!graph.get(arm).unwrap().detached);
+    }
+
+    #[test]
+    fn rigid_world_handles_vehicle_impact_raycast_and_triggers() {
+        let mut world = World::default();
+        let mut rw = RigidWorld::default();
+        rw.add_body(RigidBody::new_box(
+            1,
+            Vec3::new(0.0, 0.5, -3.0),
+            Quat::IDENTITY,
+            Vec3::splat(0.5),
+            12.0,
+        ));
+        rw.add_body(RigidBody::new_sphere(2, Vec3::new(0.0, 0.5, -5.0), 0.5, 8.0));
+        rw.add_trigger(TriggerVolume {
+            id: 99,
+            pos: Vec3::new(0.0, 0.5, -3.0),
+            half_extents: Vec3::splat(1.5),
+            is_sphere: false,
+            inside: false,
+        });
+
+        // Raycast hits crate #1 first
+        let hit = rw.raycast(Vec3::new(0.0, 0.5, 2.0), Vec3::NEG_Z, 20.0).unwrap();
+        assert_eq!(hit.id, 1);
+
+        // Vehicle drives into crate #1
+        let fb = rw.collide_vehicle(0.0, 0.0, -2.1, 0.9, 0.0, -18.0);
+        assert_eq!(fb.hit_count, 1);
+        assert!(fb.speed_scale < 1.0);
+        assert!(!rw.get(1).unwrap().sleeping);
+
+        // Step physics -> crate #1 hits sphere #2 and both eventually settle
+        for _ in 0..300 {
+            rw.step(1.0 / 60.0, &mut world);
+        }
+        assert!(rw.get(1).unwrap().pos.z < -3.3, "crate should have moved forward");
+        assert!(rw.get(2).unwrap().pos.z < -5.1, "sphere should have been knocked forward");
+        assert!(rw.get(1).unwrap().sleeping);
+
+        // Trigger enter -> stay -> exit
+        let mut evs = Vec::new();
+        rw.step_triggers(Vec3::new(0.0, 0.5, -3.0), 0.5, &mut evs);
+        assert_eq!(evs, vec![TriggerEvent::Enter(99)]);
+        rw.step_triggers(Vec3::new(0.0, 0.5, -3.0), 0.5, &mut evs);
+        assert_eq!(evs, vec![TriggerEvent::Stay(99)]);
+        rw.step_triggers(Vec3::new(10.0, 0.5, 10.0), 0.5, &mut evs);
+        assert_eq!(evs, vec![TriggerEvent::Exit(99)]);
     }
 }
