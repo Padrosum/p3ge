@@ -1,25 +1,30 @@
-# P3GE Toolkit Roadmap — Küçük, Hazır Araçlı Oyun Motoru & Kütüphanesi
+# P3GE Toolkit & Engine Roadmap — V2 (Faz T1 – T9)
 
-**Hedef:** P3GE'yi tek bir oyun türüne (motosiklet/trafik) bağlı olmaktan çıkarıp, ileride herhangi bir 3B web/mobil oyun yaparken doğrudan kullanabileceğin **hazır araçlara sahip, sade ve modüler bir Rust + WASM oyun motoru/kütüphanesi** haline getirmek.
+**Hedef:** P3GE'yi tek bir oyun türüne (motosiklet/trafik) bağlı olmaktan çıkarıp, ileride herhangi bir 3B web/mobil oyun yaparken doğrudan kullanabileceğin **hazır araçlara sahip, çok-aktörlü, PBR dokulu, dinamik atmosferli, sade ve modüler bir Rust + WASM oyun motoru/kütüphanesi** haline getirmek.
 
-> Faz 0–9 tamamlandı (WebGPU + saf-MIT WebGL2, PBR/CSM/FX, GLB yükleyici, fizik/ragdoll/RigidWorld, animasyon/StateMachine, editör, `.zip` statik export ve evrensel `world.json` + statik GLB yükleme hazır).
-> Aşağıdaki **4 Kısa Faz (Faz T1 – T4)** motoru doğrudan *kendi oyunların için yeniden kullanılabilir bir kütüphaneye* dönüştürür.
+> Faz 0–9 (WebGPU + saf-MIT WebGL2, PBR/CSM/FX, GLB yükleyici, fizik/ragdoll/RigidWorld, animasyon/StateMachine, 7 panelli editör, `.zip` statik export ve evrensel `world.json` + statik GLB yükleme) ile **Faz T1** tamamlandı.
+> Aşağıdaki **Faz T2 – T9**, toolkit yol haritasını motorun çekirdek darboğazlarıyla birleştirerek sırayla uygular.
 
 ---
 
 ## Faz Özeti
 
-| Faz | Adı | Hazır Araçlar & Çıktılar | Bitiş Ölçütü |
-|---|---|---|---|
-| **Faz T1** *(Tamamlandı)* | **Birleşik Oyun Döngüsü & Girdi (`AppRunner` + `InputState`)** | `p3ge-core::input` (`InputState` + `ActionMap`), `p3ge-web::app_runner` (`P3geGame` trait, `GameContext`, `run_p3ge_game`), tek girişli çatı crate `crates/p3ge` (`p3ge::prelude::*`) ve `project_demo.rs` refaktörü | `project_demo.rs` boilerplate olmadan `P3geGame` üzerinde çalışır; `54/54` host testi, `65` crate `0` MIT ihlali, `14/14` tarayıcı smoke testi geçti |
-| **Faz T2** | **Evrensel Kamera & Karakter Kontrolcüsü (`CameraRig` + `CharacterController`)** | Araç bağımlılığı olmayan hazır kamera kipleri (**FPS**, **TPS**, **Top-Down**, **Orbit**, **FreeFly**) + yürüyen, zıplayan, eğim/kaldırım çıkan kapsül **Karakter Kontrolcüsü** (`p3ge-physics`) + `AnimationStateMachine` bağlantısı | Sadece sahne + karakter + kamerayla düz veya `world.json` zeminde yürünüp zıplanabilen, araçsız demo çalışır |
-| **Faz T3** | **Oyun Akışı, Kayıt, Zamanlayıcı & Basit HUD Araçları** | Sahne/durum yöneticisi (`Menu`/`Playing`/`Paused`/`GameOver`), `Timer`/`Cooldown` yardımcıları, `localStorage`/OPFS `SaveStore`, `TriggerVolume` olay kancaları ve hızlı prototip için hafif DOM/Canvas **HUD/Menü şablonu** | Menüden başlayıp checkpoint tetikleyen, skor/süre sayan ve yüksek skoru kaydeden eksiksiz mini döngü çalışır |
-| **Faz T4** | **Başlangıç Oyun Şablonu & Kütüphane Rehberi (`examples/starter` + `GUIDE.md`)** | İleride yeni oyun açarken kopyalanacak temiz `examples/starter/` şablonu (veya `tools/new_game.py` üreteci) + her aracın 5–10 satırlık kullanım örneğini içeren `docs/GUIDE.md` | Tek komutla yeni boş oyun iskeleti üretilip derlenebilir ve `.zip` olarak dışa aktarılabilir |
+| Faz | Durum | Adı | Hazır Araçlar & Çıktılar | Bitiş Ölçütü |
+|---|---|---|---|---|
+| **Faz T1** | *Tamamlandı* | **Birleşik Oyun Döngüsü & Girdi (`AppRunner` + `InputState`)** | `p3ge-core::input` (`InputState` + `ActionMap`), `p3ge-web::app_runner` (`P3geGame`, `GameContext`, `run_p3ge_game`), çatı crate `crates/p3ge` (`p3ge::prelude::*`), `project_demo.rs` refaktörü | `54/54` host testi, `65` crate `0` MIT ihlali, `14/14` smoke |
+| **Faz T2** | *Sırada* | **Evrensel Kamera, Kapsül Karakter & Girdi Yükseltmesi** | `p3ge-scene::CameraRig` (**FPS**, **TPS**, **Top-Down**, **Orbit**, **FreeFly**), `p3ge-physics::CharacterController` (yürüme, zıplama, coyote/buffer, eğim & kaldırım tırmanma, duvar kayması), `InputState` Pointer Lock + Gamepad API desteği | Araçsız yürüyüp zıplayan kapsül karakter + 5 kamera kipi host testleri ve WASM/smoke ile geçer |
+| **Faz T3** | *Planlandı* | **Çoklu Dinamik GLB & Mesh Registry** | `SceneRenderer` tek aktif GLB sınırından çıkarılır: `MeshHandle` kayıt defteri (`register_glb`) + çoklu `SceneInstance` çizimi (geriye uyumlu `set_glb` korunur) | Aynı sahnede birden fazla hareketli GLB kendi `SceneGraph` transformuyla WebGPU + WebGL2'de çizilir |
+| **Faz T4** | *Planlandı* | **GLB PBR Doku Boru Hattı (`ImageBitmap`)** | `p3ge-assets` albedo/normal/metallic-roughness/emissive doku indeksleri; 0 yeni Rust bağımlılığıyla tarayıcı `ImageBitmap` / ham RGBA doku yükleme (`upload_texture_rgba`), `pbr.wgsl` + WebGL2 doku örnekleme + 1×1 beyaz fallback | Dokulu GLB modelleri WebGPU ve WebGL2'de doğru UV/sRGB ile çizilir; dokusuz modeller 0 regresyonla çalışır |
+| **Faz T5** | *Planlandı* | **Dinamik Atmosfer (`AtmosphereConfig`: Gece-Gündüz & Hava)** | `p3ge-renderer::atmosphere` (`AtmosphereConfig`, `WeatherKind`, `time_of_day` 0–24, güneş açısı/rengi, gökyüzü gradyanı, sis, preset'ler: `GoldenHour`, `Noon`, `Sunset`, `Midnight`, `Rainy`), `sky.wgsl` + `pbr.wgsl` + WebGL2 bağlantısı | Gün saati ve hava durumu canlı değiştirilebilir; varsayılan `GoldenHour` mevcut görseli korur |
+| **Faz T6** | *Planlandı* | **Örnek Tabanlı Ses (`SoundBank`) & 3B Uzamsal Ses** | `p3ge-audio` içinde WebAudio `decode_audio_data` / PCM tampon kaydı (`SoundBank`), tek atım + döngü oynatma, `PannerNode` + `AudioListener` tabanlı 3B konumlu ses (`play_sound_at`, `set_listener`) | Ses bankası, uzamsal zayıflama ve dinleyici yönelimi host testleri + WASM ile doğrulanır |
+| **Faz T7** | *Planlandı* | **Oyun Akışı (`GameFlow`), Zamanlayıcı, `SaveStore` & Hafif HUD** | `p3ge-core::flow` (`GameState`: `Menu`/`Playing`/`Paused`/`GameOver`, `Timer`, `Cooldown`, `ScoreTracker`), `p3ge-web::save_store` (`localStorage` JSON `SaveStore`) ve hızlı prototip DOM `HudOverlay` | Menü → Oyun → Duraklat → Bitiş geçişleri, zamanlayıcı ve kalıcı yüksek skor testlerden geçer |
+| **Faz T8** | *Planlandı* | **Editör Varlıkları (`TriggerVolume`/`SpawnPoint`) & Draw-Call Batching** | `EntityKind::TriggerVolume` ve `EntityKind::SpawnPoint` şema/editör/export desteği; `skids` ve `splats` için `MAX_DRAWS` tasarrufu sağlayan birleştirilmiş dinamik batch çizimi | Editörde trigger/spawn eklenip export edilir; 100+ skid/splat tek/düşük draw-call ile çizilir |
+| **Faz T9** | *Planlandı* | **Başlangıç Oyun Şablonu (`examples/starter`), `new_game.py` & `GUIDE.md`** | Araçsız eksiksiz başlangıç oyunu (`examples/starter/`: `CameraRig` + `CharacterController` + çoklu GLB + `AtmosphereConfig` + `GameState`/`SaveStore`), `tools/new_game.py` iskelet üreteci ve `docs/GUIDE.md` | Tek komutla yeni oyun üretilir; `examples/starter/` WebGL2 + WebGPU smoke testlerinden 0 hatayla geçer |
 
 ---
 
-## Tasarım İlkeleri (Şişmeyi Önlemek İçin)
+## Tasarım İlkeleri (Katı MIT & Sıfır Şişme)
 
-1. **Tür bağımsızlık:** Yeni eklenen her araç (`AppRunner`, `InputState`, `CameraRig`, `CharacterController`, `SaveStore`) araç/trafik/silah gibi tek bir türe zorunlu bağlı olmayacak; `p3ge-vehicle`, `p3ge-ai` gibi modüller **isteğe bağlı araç** olarak kalacak.
-2. **Katı MIT sınırı korunur:** Yeni dış bağımlılık eklenmez (`audit_licenses.py` = `0` ihlal).
-3. **Her faz oynanabilir ve küçük:** Faz başına 1–2 temiz modül + birim testi + tarayıcı smoke kontrolü; kullanmayacağın ağır sistemler (ağ kodu, karmaşık betik dili, özel shader editörü vb.) eklenmez.
+1. **Tür bağımsızlık:** Yeni eklenen her araç (`AppRunner`, `InputState`, `CameraRig`, `CharacterController`, `AtmosphereConfig`, `SoundBank`, `GameState`, `SaveStore`) tek bir oyun türüne zorunlu bağlı olmayacak; `p3ge-vehicle`, `p3ge-ai` gibi modüller **isteğe bağlı araç** olarak kalacak.
+2. **Katı MIT sınırı korunur:** Yeni dış bağımlılık eklenmez (`python3 tools/audit_licenses.py` = `0` ihlal, `65` crate).
+3. **Her faz oynanabilir, küçük ve doğrulanmış:** Her faz sonunda `cargo test --workspace` (0 uyarı), `audit_licenses.py`, `build_wasm.py` ve `smoke_rust.py` koşulur, ardından tek temiz commit ile `main`'e push edilir.
