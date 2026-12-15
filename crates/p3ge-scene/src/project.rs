@@ -12,6 +12,7 @@ pub enum EntityKind {
     PointLight,
     ColliderWall,
     ColliderCurb,
+    StaticMesh,
 }
 
 impl EntityKind {
@@ -23,6 +24,7 @@ impl EntityKind {
             EntityKind::PointLight => "point_light",
             EntityKind::ColliderWall => "collider_wall",
             EntityKind::ColliderCurb => "collider_curb",
+            EntityKind::StaticMesh => "static_mesh",
         }
     }
 
@@ -34,6 +36,7 @@ impl EntityKind {
             "point_light" | "light" => Some(Self::PointLight),
             "collider_wall" | "wall" => Some(Self::ColliderWall),
             "collider_curb" | "curb" => Some(Self::ColliderCurb),
+            "static_mesh" | "mesh" | "glb" => Some(Self::StaticMesh),
             _ => None,
         }
     }
@@ -58,6 +61,8 @@ pub struct SceneEntity {
     pub light_intensity: f32,
     pub vehicle_id: String,
     pub physics_model: String,
+    #[serde(default)]
+    pub mesh_asset: String,
 }
 
 impl SceneEntity {
@@ -87,11 +92,19 @@ impl SceneEntity {
     }
 }
 
+fn default_world_preset() -> String {
+    String::from("oval_circuit")
+}
+
 /// Editable scene serialized inside `p3ge.project.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneDocument {
     pub name: String,
     pub quality_tier: String,
+    #[serde(default = "default_world_preset")]
+    pub world_preset: String,
+    #[serde(default)]
+    pub world_json: Option<String>,
     pub next_id: u32,
     pub entities: Vec<SceneEntity>,
 }
@@ -117,6 +130,7 @@ impl SceneDocument {
                 light_intensity: 0.0,
                 vehicle_id: String::from("chopper"),
                 physics_model: String::from("legacy"),
+                mesh_asset: String::new(),
             },
             SceneEntity {
                 id: 2,
@@ -135,6 +149,7 @@ impl SceneDocument {
                 light_intensity: 3.2,
                 vehicle_id: String::new(),
                 physics_model: String::new(),
+                mesh_asset: String::new(),
             },
             SceneEntity {
                 id: 3,
@@ -153,6 +168,7 @@ impl SceneDocument {
                 light_intensity: 0.0,
                 vehicle_id: String::new(),
                 physics_model: String::new(),
+                mesh_asset: String::new(),
             },
             SceneEntity {
                 id: 4,
@@ -171,6 +187,7 @@ impl SceneDocument {
                 light_intensity: 0.0,
                 vehicle_id: String::new(),
                 physics_model: String::new(),
+                mesh_asset: String::new(),
             },
             SceneEntity {
                 id: 5,
@@ -189,11 +206,14 @@ impl SceneDocument {
                 light_intensity: 0.0,
                 vehicle_id: String::new(),
                 physics_model: String::new(),
+                mesh_asset: String::new(),
             },
         ];
         Self {
             name: String::from("Oval Circuit Starter"),
             quality_tier: String::from("high"),
+            world_preset: default_world_preset(),
+            world_json: None,
             next_id: 6,
             entities,
         }

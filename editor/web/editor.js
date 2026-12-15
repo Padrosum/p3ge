@@ -280,6 +280,14 @@ async function main() {
         return { path: s.path, bytes: new Uint8Array(await resp.arrayBuffer()) };
       })
     );
+    const custom = window.p3geEditor.getCustomExportFiles
+      ? window.p3geEditor.getCustomExportFiles()
+      : [];
+    for (const item of custom) {
+      if (!files.some((f) => f.path === item.path)) {
+        files.push(item);
+      }
+    }
     return window.p3geEditor.buildExportZip(files);
   }
   window.p3geEditorExportZip = buildStaticExportZipBytes;
@@ -297,6 +305,23 @@ async function main() {
     const file = e.target.files?.[0];
     if (!file) return;
     window.p3geEditor.importProjectJson(await file.text());
+    refreshPanels(true);
+  });
+  el("sel-world-preset").addEventListener("change", (e) => {
+    window.p3geEditor.setWorldPreset(e.target.value);
+    refreshPanels(true);
+  });
+  el("file-import-world").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    window.p3geEditor.importWorldJson(await file.text());
+    refreshPanels(true);
+  });
+  el("file-import-glb").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    window.p3geEditor.importStaticGlb(file.name, bytes);
     refreshPanels(true);
   });
 

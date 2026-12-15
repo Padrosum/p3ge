@@ -3,8 +3,8 @@
 use bytemuck::{Pod, Zeroable};
 use core::f32::consts::{PI, TAU};
 use p3ge_assets::{LoadedGlb, MaterialAsset};
-use p3ge_math::Vec3;
-use p3ge_scene::BoundingBox;
+use p3ge_math::{Mat4, Vec3};
+use p3ge_scene::{BoundingBox, SceneGraph, Transform};
 use p3ge_world::{TrackData, WorldData};
 
 /// Lean 32-byte interleaved GPU vertex used across both WebGPU (WGSL) and WebGL2 (GLSL).
@@ -378,7 +378,74 @@ pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> Packe
         b.end_prim();
     }
 
-    // 3. All track barrier posts / trees batched into one draw call
+    append_world_features(&mut b, world);
+
+    PackedBuffer {
+        vertices: b.vertices,
+        indices: b.indices,
+        meshes: vec![b.prims],
+    }
+}
+
+fn append_world_features(b: &mut EnvBuilder, world: &WorldData) {
+    if !world.parks.is_empty() {
+        b.begin_prim(
+            MaterialAsset {
+                name: String::from("World_Parks"),
+                base_color: [0.20, 0.42, 0.18, 1.0],
+                metallic: 0.0,
+                roughness: 0.90,
+                ..Default::default()
+            },
+            3.0,
+            false,
+        );
+        for rect in &world.parks {
+            b.add_quad(
+                Vec3::new(rect.x0 as f32, 0.012, rect.z0 as f32),
+                Vec3::new(rect.x0 as f32, 0.012, rect.z1 as f32),
+                Vec3::new(rect.x1 as f32, 0.012, rect.z1 as f32),
+                Vec3::new(rect.x1 as f32, 0.012, rect.z0 as f32),
+                Vec3::Y,
+            );
+        }
+        b.end_prim();
+    }
+
+    if !world.roads.is_empty() {
+        b.begin_prim(
+            MaterialAsset {
+                name: String::from("World_Roads"),
+                base_color: [0.16, 0.17, 0.19, 1.0],
+                metallic: 0.0,
+                roughness: 0.85,
+                ..Default::default()
+            },
+            1.0,
+            false,
+        );
+        for road in &world.roads {
+            let dx = (road.b[0] - road.a[0]) as f32;
+            let dz = (road.b[1] - road.a[1]) as f32;
+            let len = dx.hypot(dz).max(1e-5);
+            let nx = (dz / len) * (road.hw as f32);
+            let nz = (-dx / len) * (road.hw as f32);
+            let ax = road.a[0] as f32;
+            let az = road.a[1] as f32;
+            let bx = road.b[0] as f32;
+            let bz = road.b[1] as f32;
+            b.add_quad(
+                Vec3::new(ax - nx, 0.015, az - nz),
+                Vec3::new(bx - nx, 0.015, bz - nz),
+                Vec3::new(bx + nx, 0.015, bz + nz),
+                Vec3::new(ax + nx, 0.015, az + nz),
+                Vec3::Y,
+            );
+        }
+        b.end_prim();
+    }
+
+    // All track barrier posts / trees batched into one draw call
     if !world.trees.is_empty() {
         b.begin_prim(
             MaterialAsset {
@@ -397,7 +464,7 @@ pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> Packe
         b.end_prim();
     }
 
-    // 4. World solids: curbs (+0.15m raised concrete sidewalk) vs hard props (barrier blocks)
+    // World solids: curbs (+0.15m raised concrete sidewalk) vs hard props (barrier blocks)
     for (i, rect) in world.solids.iter().enumerate() {
         let is_curb = world.solid_curb.get(i).copied().unwrap_or(false);
         let cx = ((rect.x0 + rect.x1) * 0.5) as f32;
@@ -435,7 +502,7 @@ pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> Packe
         }
     }
 
-    // 5. World walls (buildings / pit garages)
+    // World walls (buildings / pit garages)
     for (i, wall) in world.walls.iter().enumerate() {
         let cx = ((wall.x0 + wall.x1) * 0.5) as f32;
         let cz = ((wall.z0 + wall.z1) * 0.5) as f32;
@@ -456,7 +523,7 @@ pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> Packe
         b.end_prim();
     }
 
-    // 6. Road speed bumps
+    // Road speed bumps
     if !world.bumps.is_empty() {
         b.begin_prim(
             MaterialAsset {
@@ -487,11 +554,148 @@ pub fn build_drive_circuit_buffer(world: &WorldData, track: &TrackData) -> Packe
         }
         b.end_prim();
     }
+}
+
+/// Builds a universal GPU environment buffer directly from any `world.json` [`WorldData`].
+pub fn build_world_data_buffer(world: &WorldData) -> PackedBuffer {
+    let mut b = EnvBuilder::default();
+    let [bx0, bz0, bx1, bz1] = world.bounds.unwrap_or([-300.0, -300.0, 300.0, 300.0]);
+
+    // Ground plane (procedural asphalt)
+    b.begin_prim(
+        MaterialAsset {
+            name: String::from("World_Ground"),
+            base_color: [0.18, 0.19, 0.21, 1.0],
+            metallic: 0.0,
+            roughness: 0.88,
+            ..Default::default()
+        },
+        2.0,
+        false,
+    );
+    b.add_quad(
+        Vec3::new(bx0 as f32, -0.01, bz0 as f32),
+        Vec3::new(bx0 as f32, -0.01, bz1 as f32),
+        Vec3::new(bx1 as f32, -0.01, bz1 as f32),
+        Vec3::new(bx1 as f32, -0.01, bz0 as f32),
+        Vec3::Y,
+    );
+    b.end_prim();
+
+    // Optional terrain heightfield (`tgrid`) matching Blender diagonal (u + v < 1)
+    if let Some(tg) = &world.tgrid {
+        let nx = tg.x.len();
+        let nz = tg.z.len();
+        if nx >= 2 && nz >= 2 && tg.h.len() == nx * nz {
+            b.begin_prim(
+                MaterialAsset {
+                    name: String::from("World_Terrain"),
+                    base_color: [0.24, 0.36, 0.20, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.92,
+                    ..Default::default()
+                },
+                3.0,
+                false,
+            );
+            let base = b.vertices.len() as u32;
+            for iz in 0..nz {
+                for ix in 0..nx {
+                    let h = tg.h[iz * nx + ix] as f32;
+                    let x = tg.x[ix] as f32;
+                    let z = tg.z[iz] as f32;
+                    b.vertices.push(MeshVertex {
+                        position: [x, h, z],
+                        normal: [0.0, 1.0, 0.0],
+                        uv: [x * 0.08, z * 0.08],
+                    });
+                    let pt = Vec3::new(x, h, z);
+                    b.cur_bounds.min = b.cur_bounds.min.min(pt);
+                    b.cur_bounds.max = b.cur_bounds.max.max(pt);
+                }
+            }
+            for iz in 0..(nz - 1) {
+                for ix in 0..(nx - 1) {
+                    let i00 = base + (iz * nx + ix) as u32;
+                    let i10 = i00 + 1;
+                    let i01 = base + ((iz + 1) * nx + ix) as u32;
+                    let i11 = i01 + 1;
+                    b.indices.extend_from_slice(&[i00, i01, i10, i10, i01, i11]);
+                }
+            }
+            b.end_prim();
+        }
+    }
+
+    append_world_features(&mut b, world);
 
     PackedBuffer {
         vertices: b.vertices,
         indices: b.indices,
         meshes: vec![b.prims],
+    }
+}
+
+/// Bakes all node-transformed meshes of a static [`LoadedGlb`] into an existing environment [`PackedBuffer`].
+pub fn append_glb_to_packed_buffer(buf: &mut PackedBuffer, asset: &LoadedGlb, root_transform: Mat4) {
+    if buf.meshes.is_empty() {
+        buf.meshes.push(Vec::new());
+    }
+    let mut graph = SceneGraph::from_glb(asset);
+    let (scale, rotation, translation) = root_transform.to_scale_rotation_translation();
+    graph.set_root_transform(Transform {
+        translation,
+        rotation,
+        scale,
+    });
+    graph.update_world_transforms();
+
+    for node in graph.nodes() {
+        let Some(mi) = node.mesh_index else {
+            continue;
+        };
+        let Some(mesh) = asset.meshes.get(mi) else {
+            continue;
+        };
+        let wm = node.world;
+        let nmat = wm.inverse().transpose();
+        for prim in &mesh.primitives {
+            let vertex_offset = buf.vertices.len() as u32;
+            let index_offset = buf.indices.len() as u32;
+            let mut bounds = BoundingBox::EMPTY;
+
+            for i in 0..prim.positions.len() {
+                let lp = Vec3::from_array(prim.positions[i]);
+                let wp = wm.transform_point3(lp);
+                let ln = Vec3::from_array(prim.normals[i]);
+                let wn = nmat.transform_vector3(ln).normalize_or_zero();
+                bounds.min = bounds.min.min(wp);
+                bounds.max = bounds.max.max(wp);
+                buf.vertices.push(MeshVertex {
+                    position: wp.to_array(),
+                    normal: wn.to_array(),
+                    uv: prim.uvs[i],
+                });
+            }
+            for &idx in &prim.indices {
+                buf.indices.push(vertex_offset + idx);
+            }
+            let mat = prim
+                .material_index
+                .and_then(|idx| asset.materials.get(idx))
+                .cloned()
+                .unwrap_or_default();
+            buf.meshes[0].push(PackedPrimitive {
+                vertex_offset,
+                vertex_count: prim.positions.len() as u32,
+                index_offset,
+                index_count: prim.indices.len() as u32,
+                material: mat,
+                local_bounds: bounds,
+                shader_mode: 0.0,
+                cull_frustum: true,
+            });
+        }
     }
 }
 
@@ -819,5 +1023,29 @@ mod tests {
         assert_eq!(packed.total_triangles() as usize, glb.total_triangles());
         let max_v = packed.vertices.len() as u32;
         assert!(packed.indices.iter().all(|&i| i < max_v));
+    }
+
+    #[test]
+    fn world_data_buffer_and_static_glb_append_work() {
+        let wd = WorldData {
+            bounds: Some([-80.0, -80.0, 80.0, 80.0]),
+            walls: vec![p3ge_world::RoundedRect::from_bounds(-15.0, -20.0, -10.0, -10.0)],
+            solids: vec![p3ge_world::RoundedRect::from_bounds(5.0, 5.0, 12.0, 10.0)],
+            solid_curb: vec![true],
+            parks: vec![p3ge_world::RoundedRect::from_bounds(20.0, 20.0, 40.0, 40.0)],
+            ..Default::default()
+        };
+        let mut buf = build_world_data_buffer(&wd);
+        let base_prims = buf.meshes[0].len();
+        assert!(base_prims >= 4);
+
+        let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.push("../../examples/drive/assets/chopper.glb");
+        let bytes = std::fs::read(&p).expect("read chopper.glb");
+        let glb = load_glb_bytes("chopper.glb", &bytes).expect("parse chopper.glb");
+        append_glb_to_packed_buffer(&mut buf, &glb, Mat4::from_translation(Vec3::new(10.0, 0.0, 10.0)));
+        assert!(buf.meshes[0].len() > base_prims);
+        let max_v = buf.vertices.len() as u32;
+        assert!(buf.indices.iter().all(|&i| i < max_v));
     }
 }

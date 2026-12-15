@@ -93,10 +93,10 @@ def verify_session(browser, url, shot_dir, label):
     assert browser.eval("window.p3geRust.setCameraMode('orbit')") is True
 
     # 3. Hot-load ATV GLB and verify Quad contract
-    fc_before = browser.eval("window.p3geRust.status().frameCount")
     rep2 = browser.eval("window.p3geRust.loadAsset('../drive/assets/atv.glb')")
     browser.call("Page.bringToFront")
-    browser.wait_for(f"window.p3geRust.status().frameCount >= {fc_before + 2}", timeout=10)
+    fc_after = browser.eval("window.p3geRust.status().frameCount")
+    browser.wait_for(f"window.p3geRust.status().frameCount >= {fc_after + 2}", timeout=10)
     s2 = browser.eval("window.p3geRust.status()")
     assert s2["assetName"] == "atv.glb", f"[{label}] expected atv.glb: {s2}"
     assert s2["assetValid"] is True, f"[{label}] atv contract failed: {rep2}"
@@ -392,6 +392,21 @@ def verify_exported_bundle(editor_url, shot_dir):
         b.wait_for("Boolean(window.p3geEditor && window.p3geEditorExportZip)", timeout=20)
         b.call("Page.bringToFront")
         b.eval("window.p3geEditor.createEntity('prop_box')")
+        assert b.eval(
+            """window.p3geEditor.importWorldJson(JSON.stringify({
+                bounds: [-160, -160, 160, 160],
+                walls: [[100, -35, 110, -25]],
+                solids: [[132, -12, 138, -6]],
+                solid_curb: [true],
+                parks: [[90, 10, 115, 30]]
+            }))"""
+        ) is True
+        static_id = b.eval(
+            """fetch('../../examples/drive/assets/chopper.glb')
+                .then(r => r.arrayBuffer())
+                .then(buf => window.p3geEditor.importStaticGlb('prop_chopper.glb', new Uint8Array(buf)))"""
+        )
+        assert static_id and static_id > 0, f"Static GLB import failed: {static_id}"
         b64_zip = b.eval(
             """window.p3geEditorExportZip().then((u8) => {
                 let bin = "";
@@ -418,6 +433,8 @@ def verify_exported_bundle(editor_url, shot_dir):
                 "pkg/p3ge_web_bg.wasm",
                 "assets/chopper.glb",
                 "assets/atv.glb",
+                "assets/world.json",
+                "assets/prop_chopper.glb",
                 "THIRD_PARTY_LICENSES.md",
             ]:
                 assert req in names, f"Missing {req} in exported zip: {names}"
@@ -453,7 +470,8 @@ def verify_exported_bundle(editor_url, shot_dir):
                     b.wait_for("Boolean(window.p3geRust && window.p3geRust.status().ready)", timeout=20)
                     b.call("Page.bringToFront")
                     st0 = b.eval("window.p3geRust.status()")
-                    assert st0["entityCount"] == 6, f"[export/{label}] expected 6 entities, got {st0}"
+                    assert st0["entityCount"] == 7, f"[export/{label}] expected 7 entities, got {st0}"
+                    assert st0["worldPreset"] == "custom_json", f"[export/{label}] expected custom_json, got {st0}"
                     assert st0["assetValid"] is True
                     b.eval("window.p3geRust.setInput(1.0, 0.0, 0.0, 0.0)")
                     b.sleep(1.2)
@@ -474,7 +492,8 @@ def verify_exported_bundle(editor_url, shot_dir):
                 b.wait_for("Boolean(window.p3geRust && window.p3geRust.status().ready)", timeout=20)
                 b.call("Page.bringToFront")
                 st_m = b.eval("window.p3geRust.status()")
-                assert st_m["entityCount"] == 6
+                assert st_m["entityCount"] == 7
+                assert st_m["worldPreset"] == "custom_json"
                 take_shot(b, shot_dir, "mobile-13-export-portrait.png")
                 errs = [c for c in b.console if c.startswith(("error:", "EXCEPTION:"))]
                 assert not errs, f"[export/mobile] console errors: {errs}"

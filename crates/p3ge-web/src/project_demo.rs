@@ -12,13 +12,15 @@ use p3ge_math::{Quat, Vec3};
 use p3ge_physics::{RigidBody, RigidWorld};
 use p3ge_renderer::environment::{GpuPointLight, GrassSystem};
 use p3ge_renderer::quality::QualityTier;
-use p3ge_renderer::scene_mesh::{build_drive_circuit_buffer, MeshVertex};
+use p3ge_renderer::scene_mesh::{
+    append_glb_to_packed_buffer, build_drive_circuit_buffer, build_world_data_buffer, MeshVertex,
+};
 use p3ge_renderer::{ExtraDraw, ExtraShape, RenderFrameExtras, SceneRenderer, SceneViewState};
 use p3ge_scene::{
     CameraMode, CameraTarget, ChaseCamera, EntityKind, ProjectManifest, SceneEntity, SceneGraph,
 };
 use p3ge_vehicle::{GroundSample, PhysicsModel, Vehicle, VehicleInput, VehicleRigHandles, VehicleSpec};
-use p3ge_world::{build_drive_oval_circuit, Track, World};
+use p3ge_world::{build_drive_oval_circuit, Track, TrackData, World, WorldData};
 use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
@@ -239,7 +241,7 @@ impl ProjectApp {
                 continue;
             }
             match ent.kind {
-                EntityKind::Vehicle => {}
+                EntityKind::Vehicle | EntityKind::StaticMesh => {}
                 EntityKind::PointLight => {
                     self.lights_scratch.push(GpuPointLight::new(
                         ent.position.into(),
@@ -392,6 +394,7 @@ impl ProjectApp {
         set("backend", JsValue::from_str(&self.status.backend));
         set("projectName", JsValue::from_str(&self.manifest.project_name));
         set("sceneName", JsValue::from_str(&self.manifest.startup_scene.name));
+        set("worldPreset", JsValue::from_str(&self.manifest.startup_scene.world_preset));
         set("qualityTier", JsValue::from_str(&self.manifest.startup_scene.quality_tier));
         set("entityCount", JsValue::from_f64(self.manifest.startup_scene.entities.len() as f64));
         set("fps", JsValue::from_f64(self.status.fps as f64));
@@ -586,10 +589,64 @@ pub fn start_p3ge_project(canvas_id: &str, project_url: &str) -> js_sys::Promise
         let w = (rect.width() as f32 * dpr).round().max(1.0) as u32;
         let h = (rect.height() as f32 * dpr).round().max(1.0) as u32;
 
-        let (world_data, track_data) = build_drive_oval_circuit(false);
-        let env_mesh = build_drive_circuit_buffer(&world_data, &track_data);
-        let world = World::from_data(world_data);
-        let track = Track::from_data(track_data);
+        let (mut env_mesh, world, track) = if let Some(wpath) = &manifest.startup_scene.world_json {
+            let url = if wpath.starts_with("./") || wpath.starts_with('/') {
+                wpath.clone()
+            } else {
+                format!("./{wpath}")
+            };
+            let w_raw = fetch_text(&window, &url).await?;
+            let w_data: WorldData = serde_json::from_str(&w_raw)
+                .map_err(|e| JsValue::from_str(&format!("Invalid world.json: {e}")))?;
+            let buf = build_world_data_buffer(&w_data);
+            let empty_track = TrackData {
+                points: Vec::new(),
+                half_width: 0.0,
+                asphalt: None,
+                barrier: None,
+                length: 0.0,
+                spawn: None,
+            };
+            (buf, World::from_data(w_data), Track::from_data(empty_track))
+        } else if manifest.startup_scene.world_preset == "flat" {
+            let w_data = WorldData::default();
+            let buf = build_world_data_buffer(&w_data);
+            let empty_track = TrackData {
+                points: Vec::new(),
+                half_width: 0.0,
+                asphalt: None,
+                barrier: None,
+                length: 0.0,
+                spawn: None,
+            };
+            (buf, World::from_data(w_data), Track::from_data(empty_track))
+        } else {
+            let (world_data, track_data) = build_drive_oval_circuit(false);
+            let buf = build_drive_circuit_buffer(&world_data, &track_data);
+            (buf, World::from_data(world_data), Track::from_data(track_data))
+        };
+
+        // Load & bake any StaticMesh GLB entities into the environment buffer
+        let mut static_glb_cache: Vec<(String, LoadedGlb)> = Vec::new();
+        for ent in &manifest.startup_scene.entities {
+            if !ent.visible || ent.kind != EntityKind::StaticMesh || ent.mesh_asset.is_empty() {
+                continue;
+            }
+            if let Some((_, cached)) = static_glb_cache.iter().find(|(p, _)| p == &ent.mesh_asset) {
+                append_glb_to_packed_buffer(&mut env_mesh, cached, ent.model_matrix());
+                continue;
+            }
+            let url = if ent.mesh_asset.starts_with("./") || ent.mesh_asset.starts_with('/') {
+                ent.mesh_asset.clone()
+            } else {
+                format!("./{}", ent.mesh_asset)
+            };
+            let bytes = fetch_bytes(&window, &url).await?;
+            let static_glb = load_glb_bytes(&ent.mesh_asset, &bytes)
+                .map_err(|e| JsValue::from_str(&format!("Static GLB load failed: {e}")))?;
+            append_glb_to_packed_buffer(&mut env_mesh, &static_glb, ent.model_matrix());
+            static_glb_cache.push((ent.mesh_asset.clone(), static_glb));
+        }
 
         let mut renderer = SceneRenderer::init_with_environment(canvas.clone(), w, h, env_mesh)
             .await

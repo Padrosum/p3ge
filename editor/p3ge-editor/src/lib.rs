@@ -139,6 +139,14 @@ impl EditorSession {
                 0.0,
                 0.0,
             ),
+            EntityKind::StaticMesh => (
+                format!("StaticMesh_{id}"),
+                [1.0, 1.0, 1.0],
+                [0.82, 0.84, 0.88, 1.0],
+                [0.0; 3],
+                0.0,
+                0.0,
+            ),
         };
         let entity = SceneEntity {
             id,
@@ -165,6 +173,7 @@ impl EditorSession {
             } else {
                 String::new()
             },
+            mesh_asset: String::new(),
         };
         self.history
             .execute(&mut self.manifest.startup_scene, EditorCommand::Create { entity });
@@ -283,6 +292,19 @@ impl EditorSession {
     pub fn build_viewport_draws(&self, out: &mut Vec<ExtraDraw>) {
         for e in &self.manifest.startup_scene.entities {
             if !e.visible || e.kind == EntityKind::Vehicle {
+                continue;
+            }
+            if e.kind == EntityKind::StaticMesh {
+                // Static GLB geometry is packed directly into the GPU environment buffer; draw a subtle proxy only when selected.
+                if self.selected_id == Some(e.id) {
+                    out.push(ExtraDraw {
+                        shape: ExtraShape::Box,
+                        model: e.model_matrix(),
+                        color: [0.28, 0.85, 1.0, 0.35],
+                        roughness: 0.4,
+                        emissive: [0.1, 0.4, 0.6],
+                    });
+                }
                 continue;
             }
             let shape = match e.kind {

@@ -13,11 +13,13 @@ use p3ge_editor::{
 use p3ge_math::{look_at_rh, perspective_rh_gl, perspective_rh_webgpu, Vec3};
 use p3ge_renderer::environment::{GpuPointLight, GrassSystem};
 use p3ge_renderer::quality::QualityTier;
-use p3ge_renderer::scene_mesh::{build_drive_circuit_buffer, MeshVertex};
+use p3ge_renderer::scene_mesh::{
+    append_glb_to_packed_buffer, build_drive_circuit_buffer, build_world_data_buffer, MeshVertex,
+};
 use p3ge_renderer::{ExtraDraw, ExtraShape, RenderFrameExtras, SceneRenderer, SceneViewState};
 use p3ge_scene::{CameraMode, CameraTarget, ChaseCamera, SceneGraph};
 use p3ge_vehicle::{GroundSample, PhysicsModel, Vehicle, VehicleInput, VehicleRigHandles, VehicleSpec};
-use p3ge_world::{build_drive_oval_circuit, Track, World};
+use p3ge_world::{build_drive_oval_circuit, Track, TrackData, World, WorldData};
 use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
@@ -68,6 +70,8 @@ struct EditorApp {
     extra_scratch: Vec<ExtraDraw>,
     lights_scratch: Vec<GpuPointLight>,
     session: EditorSession,
+    custom_world_json: Option<String>,
+    custom_glbs: Vec<(String, LoadedGlb, Vec<u8>)>,
     keys: KeyState,
     input_override: Option<VehicleInput>,
     status: RuntimeStatus,
@@ -125,6 +129,54 @@ impl EditorApp {
             "Assets",
             format!("Loaded {} ({} tris, contract={})", self.glb.name, self.glb.total_triangles(), report.errors.is_empty()),
         );
+    }
+
+    fn rebuild_environment(&mut self) {
+        let (mut env_buf, world, track) = if let Some(raw) = &self.custom_world_json {
+            if let Ok(w_data) = serde_json::from_str::<WorldData>(raw) {
+                let buf = build_world_data_buffer(&w_data);
+                let empty_track = TrackData {
+                    points: Vec::new(),
+                    half_width: 0.0,
+                    asphalt: None,
+                    barrier: None,
+                    length: 0.0,
+                    spawn: None,
+                };
+                (buf, World::from_data(w_data), Track::from_data(empty_track))
+            } else {
+                let (wd, td) = build_drive_oval_circuit(true);
+                (build_drive_circuit_buffer(&wd, &td), World::from_data(wd), Track::from_data(td))
+            }
+        } else if self.session.doc().world_preset == "flat" {
+            let wd = WorldData::default();
+            let buf = build_world_data_buffer(&wd);
+            let empty_track = TrackData {
+                points: Vec::new(),
+                half_width: 0.0,
+                asphalt: None,
+                barrier: None,
+                length: 0.0,
+                spawn: None,
+            };
+            (buf, World::from_data(wd), Track::from_data(empty_track))
+        } else {
+            let (wd, td) = build_drive_oval_circuit(true);
+            (build_drive_circuit_buffer(&wd, &td), World::from_data(wd), Track::from_data(td))
+        };
+
+        for ent in &self.session.doc().entities {
+            if !ent.visible || ent.kind != EntityKind::StaticMesh || ent.mesh_asset.is_empty() {
+                continue;
+            }
+            if let Some((_, glb, _)) = self.custom_glbs.iter().find(|(p, _, _)| p == &ent.mesh_asset) {
+                append_glb_to_packed_buffer(&mut env_buf, glb, ent.model_matrix());
+            }
+        }
+        self.world = world;
+        self.track = track;
+        self.renderer.set_environment(env_buf);
+        self.grass = GrassSystem::new();
     }
 
     fn enter_play(&mut self) -> bool {
@@ -859,6 +911,122 @@ fn expose_editor_api(state: &Rc<RefCell<EditorApp>>, window: &Window) {
         let _ = js_sys::Reflect::set(&api, &"switchVehicle".into(), f.as_ref());
         f.forget();
     }
+    {
+        let st = Rc::clone(state);
+        let f = Closure::<dyn FnMut(String) -> bool>::new(move |preset: String| {
+            let mut s = st.borrow_mut();
+            match preset.as_str() {
+                "oval_circuit" | "flat" => {
+                    s.custom_world_json = None;
+                    s.session.doc_mut().world_preset = preset.clone();
+                    s.session.doc_mut().world_json = None;
+                    s.rebuild_environment();
+                    s.sync_vehicle_from_doc();
+                    s.session.log("info", "World", format!("Switched world preset to {preset}"));
+                    true
+                }
+                _ => false,
+            }
+        });
+        let _ = js_sys::Reflect::set(&api, &"setWorldPreset".into(), f.as_ref());
+        f.forget();
+    }
+    {
+        let st = Rc::clone(state);
+        let f = Closure::<dyn FnMut(String) -> bool>::new(move |raw_json: String| {
+            let Ok(_wd) = serde_json::from_str::<WorldData>(&raw_json) else {
+                st.borrow_mut().session.log("error", "World", "Invalid world.json syntax");
+                return false;
+            };
+            let mut s = st.borrow_mut();
+            s.custom_world_json = Some(raw_json);
+            s.session.doc_mut().world_preset = String::from("custom_json");
+            s.session.doc_mut().world_json = Some(String::from("assets/world.json"));
+            if !s.session.manifest.assets.iter().any(|a| a == "assets/world.json") {
+                s.session.manifest.assets.push(String::from("assets/world.json"));
+            }
+            s.rebuild_environment();
+            s.sync_vehicle_from_doc();
+            s.session.log("info", "World", "Imported custom world.json");
+            true
+        });
+        let _ = js_sys::Reflect::set(&api, &"importWorldJson".into(), f.as_ref());
+        f.forget();
+    }
+    {
+        let st = Rc::clone(state);
+        let f = Closure::<dyn FnMut(String, js_sys::Uint8Array) -> u32>::new(
+            move |file_name: String, bytes_js: js_sys::Uint8Array| {
+                let bytes = bytes_js.to_vec();
+                let clean = file_name.rsplit(['/', '\\']).next().unwrap_or("mesh.glb").to_string();
+                let asset_path = format!("assets/{clean}");
+                let glb = match load_glb_bytes(&clean, &bytes) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        st.borrow_mut().session.log(
+                            "error",
+                            "Assets",
+                            format!("Rejected {clean}: {e}"),
+                        );
+                        return 0;
+                    }
+                };
+                let tris = glb.total_triangles();
+                let mut s = st.borrow_mut();
+                if let Some(entry) = s.custom_glbs.iter_mut().find(|(p, _, _)| p == &asset_path) {
+                    *entry = (asset_path.clone(), glb, bytes);
+                } else {
+                    s.custom_glbs.push((asset_path.clone(), glb, bytes));
+                }
+                if !s.session.manifest.assets.iter().any(|a| a == &asset_path) {
+                    s.session.manifest.assets.push(asset_path.clone());
+                }
+                let spawn = [
+                    s.vehicle.x as f32 + 6.0,
+                    s.world.ground_at(s.vehicle.x + 6.0, s.vehicle.z) as f32,
+                    s.vehicle.z as f32 - 6.0,
+                ];
+                let id = s.session.create_entity(EntityKind::StaticMesh, spawn);
+                if let Some(ent) = s.session.doc_mut().find_mut(id) {
+                    ent.name = clean.trim_end_matches(".glb").to_string();
+                    ent.mesh_asset = asset_path;
+                }
+                s.rebuild_environment();
+                s.session.log(
+                    "info",
+                    "Assets",
+                    format!("Imported static GLB {clean} ({tris} tris) as entity #{id}"),
+                );
+                id
+            },
+        );
+        let _ = js_sys::Reflect::set(&api, &"importStaticGlb".into(), f.as_ref());
+        f.forget();
+    }
+    {
+        let st = Rc::clone(state);
+        let f = Closure::<dyn FnMut() -> js_sys::Array>::new(move || {
+            let s = st.borrow();
+            let arr = js_sys::Array::new();
+            if let Some(raw) = &s.custom_world_json {
+                let obj = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(&obj, &"path".into(), &"assets/world.json".into());
+                let bytes = js_sys::Uint8Array::from(raw.as_bytes());
+                let _ = js_sys::Reflect::set(&obj, &"bytes".into(), &bytes);
+                arr.push(&obj);
+            }
+            for (path, _, bytes) in &s.custom_glbs {
+                let obj = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(&obj, &"path".into(), &JsValue::from_str(path));
+                let u8 = js_sys::Uint8Array::from(bytes.as_slice());
+                let _ = js_sys::Reflect::set(&obj, &"bytes".into(), &u8);
+                arr.push(&obj);
+            }
+            arr
+        });
+        let _ = js_sys::Reflect::set(&api, &"getCustomExportFiles".into(), f.as_ref());
+        f.forget();
+    }
 
     let _ = js_sys::Reflect::set(window, &"p3geEditor".into(), &api);
 }
@@ -931,6 +1099,8 @@ pub async fn start_p3ge_editor(canvas_id: String) -> Result<JsValue, JsValue> {
         extra_scratch: Vec::new(),
         lights_scratch: Vec::new(),
         session: EditorSession::new("P3GE Starter Project"),
+        custom_world_json: None,
+        custom_glbs: Vec::new(),
         keys: KeyState::default(),
         input_override: None,
         status,

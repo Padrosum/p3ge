@@ -594,6 +594,8 @@ def descendants(ob):
 
 
 def export_glb(root, path, animations=False, draco=False):
+    if os.environ.get("P3GE_NO_DRACO") == "1":
+        draco = False
     bpy.ops.object.select_all(action="DESELECT")
     for o in descendants(root):
         o.select_set(True)
