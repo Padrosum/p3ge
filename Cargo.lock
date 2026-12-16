@@ -429,7 +429,9 @@ dependencies = [
 name = "p3ge-audio"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -521,6 +523,7 @@ dependencies = [
  "p3ge-scene",
  "p3ge-vehicle",
  "p3ge-world",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
