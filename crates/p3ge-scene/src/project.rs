@@ -13,6 +13,8 @@ pub enum EntityKind {
     ColliderWall,
     ColliderCurb,
     StaticMesh,
+    TriggerVolume,
+    SpawnPoint,
 }
 
 impl EntityKind {
@@ -25,6 +27,8 @@ impl EntityKind {
             EntityKind::ColliderWall => "collider_wall",
             EntityKind::ColliderCurb => "collider_curb",
             EntityKind::StaticMesh => "static_mesh",
+            EntityKind::TriggerVolume => "trigger_volume",
+            EntityKind::SpawnPoint => "spawn_point",
         }
     }
 
@@ -37,6 +41,8 @@ impl EntityKind {
             "collider_wall" | "wall" => Some(Self::ColliderWall),
             "collider_curb" | "curb" => Some(Self::ColliderCurb),
             "static_mesh" | "mesh" | "glb" => Some(Self::StaticMesh),
+            "trigger_volume" | "trigger" => Some(Self::TriggerVolume),
+            "spawn_point" | "spawn" => Some(Self::SpawnPoint),
             _ => None,
         }
     }
@@ -83,6 +89,7 @@ impl SceneEntity {
         match self.kind {
             EntityKind::Vehicle => Vec3::new(0.85, 0.75, 1.35),
             EntityKind::PointLight => Vec3::splat(0.35),
+            EntityKind::SpawnPoint => Vec3::new(0.45, 0.9, 0.45),
             _ => Vec3::new(
                 (self.scale[0].abs() * 0.5).max(0.25),
                 (self.scale[1].abs() * 0.5).max(0.25),

@@ -17,7 +17,10 @@ use crate::environment::{
 };
 use crate::quality::QualitySettings;
 use crate::scene_mesh::{MeshVertex, PackedBuffer};
-use crate::{BackendInfo, DrawItem, DrawSource, DrawUniforms, FrameUniforms, RenderStats, MAX_DRAWS};
+use crate::{
+    BackendInfo, DrawItem, DrawSource, DrawUniforms, FrameUniforms, RenderStats, MAX_DECAL_INDICES,
+    MAX_DECAL_VERTS, MAX_DRAWS,
+};
 use web_sys::HtmlCanvasElement;
 
 const SKY_WGSL: &str = include_str!("../../../shaders/sky.wgsl");
@@ -90,6 +93,7 @@ pub struct WebGpuBackend {
     // Geometry buffers
     env_gpu: GpuMeshBuf,
     prim_gpu: GpuMeshBuf,
+    decal_gpu: GpuMeshBuf,
     asset_gpus: Vec<Option<GpuMeshBuf>>,
     grass_clump_vbo: wgpu::Buffer,
     grass_clump_ibo: wgpu::Buffer,
@@ -468,9 +472,23 @@ impl WebGpuBackend {
         let composite_pipeline =
             create_post_pipeline(&device, &post_layout, &post_shader, "fs_composite", format, "p3ge-post-composite");
 
-        // Upload static environment, unit primitives & grass clump mesh
+        // Upload static environment, unit primitives, pre-allocated dynamic decal batch & grass clump mesh
         let env_gpu = upload_packed(&device, &queue, env_buf, "p3ge-env");
         let prim_gpu = upload_packed(&device, &queue, prim_buf, "p3ge-prims");
+        let decal_gpu = GpuMeshBuf {
+            vertex_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("p3ge-decal-vbo"),
+                size: (MAX_DECAL_VERTS * core::mem::size_of::<MeshVertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            index_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("p3ge-decal-ibo"),
+                size: (MAX_DECAL_INDICES * 4) as u64,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
 
         let (clump_verts, clump_idx) = build_grass_clump_mesh(5);
         let grass_clump_vbo = device.create_buffer(&wgpu::BufferDescriptor {
@@ -547,6 +565,7 @@ impl WebGpuBackend {
             composite_pipeline,
             env_gpu,
             prim_gpu,
+            decal_gpu,
             asset_gpus: vec![None],
             grass_clump_vbo,
             grass_clump_ibo,
@@ -597,6 +616,25 @@ impl WebGpuBackend {
 
     pub fn upload_environment(&mut self, buf: &PackedBuffer) {
         self.env_gpu = upload_packed(&self.device, &self.queue, buf, "p3ge-env");
+    }
+
+    pub fn upload_decal_batch(&mut self, verts: &[MeshVertex], indices: &[u32]) {
+        let vn = verts.len().min(MAX_DECAL_VERTS);
+        let in_ = indices.len().min(MAX_DECAL_INDICES);
+        if vn > 0 {
+            self.queue.write_buffer(
+                &self.decal_gpu.vertex_buffer,
+                0,
+                bytemuck::cast_slice(&verts[..vn]),
+            );
+        }
+        if in_ > 0 {
+            self.queue.write_buffer(
+                &self.decal_gpu.index_buffer,
+                0,
+                bytemuck::cast_slice(&indices[..in_]),
+            );
+        }
     }
 
     pub fn upload_asset_slot(&mut self, slot: usize, buf: &PackedBuffer) {
@@ -737,6 +775,7 @@ impl WebGpuBackend {
                 let gpu_buf = match item.source {
                     DrawSource::Environment => &self.env_gpu,
                     DrawSource::Primitives => &self.prim_gpu,
+                    DrawSource::DynamicBatch => &self.decal_gpu,
                     DrawSource::Asset(idx) => match self.asset_gpus.get(idx).and_then(|b| b.as_ref()) {
                         Some(b) => b,
                         None => continue,
@@ -802,6 +841,7 @@ impl WebGpuBackend {
                 let gpu_buf = match item.source {
                     DrawSource::Environment => &self.env_gpu,
                     DrawSource::Primitives => &self.prim_gpu,
+                    DrawSource::DynamicBatch => &self.decal_gpu,
                     DrawSource::Asset(idx) => match self.asset_gpus.get(idx).and_then(|b| b.as_ref()) {
                         Some(b) => b,
                         None => continue,

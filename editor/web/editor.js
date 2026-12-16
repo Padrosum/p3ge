@@ -240,6 +240,8 @@ async function main() {
   el("btn-add-sphere").addEventListener("click", () => { window.p3geEditor.createEntity("prop_sphere"); refreshPanels(true); });
   el("btn-add-light").addEventListener("click", () => { window.p3geEditor.createEntity("point_light"); refreshPanels(true); });
   el("btn-add-wall").addEventListener("click", () => { window.p3geEditor.createEntity("collider_wall"); refreshPanels(true); });
+  el("btn-add-trigger").addEventListener("click", () => { window.p3geEditor.createEntity("trigger_volume"); refreshPanels(true); });
+  el("btn-add-spawn").addEventListener("click", () => { window.p3geEditor.createEntity("spawn_point"); refreshPanels(true); });
   el("btn-dup").addEventListener("click", () => { window.p3geEditor.duplicateSelected(); refreshPanels(true); });
   el("btn-del").addEventListener("click", () => { window.p3geEditor.deleteSelected(); refreshPanels(true); });
   el("hier-filter").addEventListener("input", () => refreshPanels(true));

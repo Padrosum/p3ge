@@ -147,6 +147,22 @@ impl EditorSession {
                 0.0,
                 0.0,
             ),
+            EntityKind::TriggerVolume => (
+                format!("Trigger_{id}"),
+                [3.0, 2.2, 3.0],
+                [0.18, 0.90, 0.52, 0.45],
+                [0.08, 0.45, 0.24],
+                0.0,
+                0.0,
+            ),
+            EntityKind::SpawnPoint => (
+                format!("Spawn_{id}"),
+                [0.9, 1.8, 0.9],
+                [0.14, 0.84, 0.98, 0.85],
+                [0.08, 0.52, 0.72],
+                0.0,
+                0.0,
+            ),
         };
         let entity = SceneEntity {
             id,
@@ -305,6 +321,12 @@ impl EditorSession {
                         emissive: [0.1, 0.4, 0.6],
                     });
                 }
+                continue;
+            }
+            if matches!(e.kind, EntityKind::TriggerVolume | EntityKind::SpawnPoint)
+                && self.playing
+                && !self.show_physics_debug
+            {
                 continue;
             }
             let shape = match e.kind {

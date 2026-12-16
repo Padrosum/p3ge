@@ -4,7 +4,7 @@ use crate::app_runner::{run_p3ge_game, GameContext, P3geGame};
 use p3ge_animation::{CpuSkinner, RiderAnimator, SkinnedVertex};
 use p3ge_assets::{load_glb_bytes, validate_vehicle_asset, LoadedGlb};
 use p3ge_math::{Quat, Vec3};
-use p3ge_physics::{RigidBody, RigidWorld};
+use p3ge_physics::{RigidBody, RigidWorld, TriggerVolume};
 use p3ge_renderer::environment::{GpuPointLight, GrassSystem};
 use p3ge_renderer::quality::QualityTier;
 use p3ge_renderer::scene_mesh::{
@@ -98,6 +98,20 @@ impl ProjectApp {
                         12.0,
                     ));
                 }
+                EntityKind::TriggerVolume => {
+                    let he = Vec3::new(
+                        (ent.scale[0].abs() * 0.5).max(0.25),
+                        (ent.scale[1].abs() * 0.5).max(0.25),
+                        (ent.scale[2].abs() * 0.5).max(0.25),
+                    );
+                    self.rigid_world.add_trigger(TriggerVolume {
+                        id: ent.id,
+                        pos: Vec3::from_array(ent.position),
+                        half_extents: he,
+                        is_sphere: false,
+                        inside: false,
+                    });
+                }
                 _ => {}
             }
         }
@@ -133,7 +147,10 @@ impl ProjectApp {
                 continue;
             }
             match ent.kind {
-                EntityKind::Vehicle | EntityKind::StaticMesh => {}
+                EntityKind::Vehicle
+                | EntityKind::StaticMesh
+                | EntityKind::TriggerVolume
+                | EntityKind::SpawnPoint => {}
                 EntityKind::PointLight => {
                     self.lights_scratch.push(GpuPointLight::new(
                         ent.position.into(),

@@ -32,12 +32,16 @@ use p3ge_scene::{Frustum, SceneGraph};
 use quality::QualitySettings;
 #[cfg(any(target_arch = "wasm32", test))]
 use quality::QualityTier;
-use scene_mesh::{PackedPrimitive, UnitPrimSlices};
+use scene_mesh::{MeshVertex, PackedPrimitive, UnitPrimSlices};
 #[cfg(target_arch = "wasm32")]
-use scene_mesh::{MeshVertex, PackedBuffer};
+use scene_mesh::PackedBuffer;
 
 /// Maximum number of per-draw slots in the persistent GPU uniform slab.
 pub const MAX_DRAWS: usize = 1024;
+/// Pre-allocated vertex capacity for batched ground decals (tire skids + gore splats).
+pub const MAX_DECAL_VERTS: usize = 4096;
+/// Pre-allocated index capacity for batched ground decals.
+pub const MAX_DECAL_INDICES: usize = 6144;
 
 /// Per-frame GPU uniform block (784 bytes, 16-byte aligned, matches all WGSL shaders).
 #[repr(C)]
@@ -148,6 +152,7 @@ pub enum DrawSource {
     Environment,
     Asset(usize),
     Primitives,
+    DynamicBatch,
 }
 
 /// Built-in procedural primitive shape for dynamic articulated bodies and debug overlays.
@@ -298,6 +303,69 @@ impl SceneViewState {
     }
 }
 
+/// Packs up to 160 tire skid quads and 96 blood splat discs into one shared dynamic GPU batch,
+/// collapsing up to 256 separate draw calls down to at most 2 draw calls (Faz T8).
+pub fn build_decal_batch_geometry(
+    skids: &[SkidQuad],
+    splats: &[GoreSplat],
+    verts: &mut Vec<MeshVertex>,
+    indices: &mut Vec<u32>,
+) -> (u32, u32) {
+    verts.clear();
+    indices.clear();
+
+    // 1. Tire skid quads
+    let mut skid_idx_count = 0u32;
+    for skid in skids.iter().rev().take(160) {
+        if verts.len() + 4 > MAX_DECAL_VERTS || indices.len() + 6 > MAX_DECAL_INDICES {
+            break;
+        }
+        let diff = skid.p1 - skid.p0;
+        let len = diff.x.hypot(diff.z).max(0.05);
+        let rx = (diff.z / len) * (skid.width * 0.5);
+        let rz = (-diff.x / len) * (skid.width * 0.5);
+        let base = verts.len() as u32;
+        let y0 = skid.p0.y + 0.018;
+        let y1 = skid.p1.y + 0.018;
+        let n = [0.0, 1.0, 0.0];
+        verts.push(MeshVertex { position: [skid.p0.x - rx, y0, skid.p0.z - rz], normal: n, uv: [0.0, 0.0] });
+        verts.push(MeshVertex { position: [skid.p0.x + rx, y0, skid.p0.z + rz], normal: n, uv: [1.0, 0.0] });
+        verts.push(MeshVertex { position: [skid.p1.x + rx, y1, skid.p1.z + rz], normal: n, uv: [1.0, 1.0] });
+        verts.push(MeshVertex { position: [skid.p1.x - rx, y1, skid.p1.z - rz], normal: n, uv: [0.0, 1.0] });
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        skid_idx_count += 6;
+    }
+
+    // 2. Ground blood splat 8-gon discs
+    let mut splat_idx_count = 0u32;
+    const SIDES: usize = 8;
+    for splat in splats.iter().rev().take(96) {
+        if verts.len() + SIDES + 1 > MAX_DECAL_VERTS || indices.len() + SIDES * 3 > MAX_DECAL_INDICES {
+            break;
+        }
+        let base = verts.len() as u32;
+        let y = splat.pos.y + 0.014;
+        let n = [0.0, 1.0, 0.0];
+        verts.push(MeshVertex { position: [splat.pos.x, y, splat.pos.z], normal: n, uv: [0.5, 0.5] });
+        for s in 0..SIDES {
+            let a = (s as f32 / SIDES as f32) * core::f32::consts::TAU;
+            let (sa, ca) = a.sin_cos();
+            verts.push(MeshVertex {
+                position: [splat.pos.x + ca * splat.radius, y, splat.pos.z + sa * splat.radius],
+                normal: n,
+                uv: [0.5 + 0.5 * ca, 0.5 + 0.5 * sa],
+            });
+        }
+        for s in 0..SIDES as u32 {
+            let next = if s + 1 == SIDES as u32 { 0 } else { s + 1 };
+            indices.extend_from_slice(&[base, base + 1 + next, base + 1 + s]);
+        }
+        splat_idx_count += (SIDES * 3) as u32;
+    }
+
+    (skid_idx_count, splat_idx_count)
+}
+
 /// Builds the frustum-culled draw list & packed uniform slab for environment + multi-GLB scene graphs + dynamic extras.
 #[allow(clippy::too_many_arguments)]
 pub fn collect_visible_draws(
@@ -308,6 +376,7 @@ pub fn collect_visible_draws(
     graph: Option<&SceneGraph>,
     prim_slices: Option<UnitPrimSlices>,
     extras: &RenderFrameExtras<'_>,
+    decal_counts: (u32, u32),
     draws: &mut Vec<DrawItem>,
     slab: &mut Vec<DrawUniforms>,
 ) -> u32 {
@@ -435,41 +504,30 @@ pub fn collect_visible_draws(
             ));
         }
 
-        // Ground-aligned tire skid strips (thin dark rubber boxes)
-        for skid in extras.skids.iter().rev().take(160) {
-            if draws.len() >= MAX_DRAWS {
-                break;
-            }
-            let mid = (skid.p0 + skid.p1) * 0.5 + Vec3::new(0.0, 0.015, 0.0);
-            let diff = skid.p1 - skid.p0;
-            let len = diff.x.hypot(diff.z).max(0.05);
-            let yaw = diff.x.atan2(diff.z);
-            let model = Mat4::from_translation(mid)
-                * Mat4::from_rotation_y(yaw)
-                * Mat4::from_scale(Vec3::new(skid.width, 0.012, len));
+        // 4. Batched ground decals (1 draw call for all skids + 1 draw call for all splats)
+        let (skid_idx_count, splat_idx_count) = decal_counts;
+        if skid_idx_count > 0 && draws.len() < MAX_DRAWS {
             let mat = MaterialAsset {
-                base_color: [0.05, 0.045, 0.055, skid.alpha],
+                base_color: [0.05, 0.045, 0.055, 0.85],
                 roughness: 0.92,
                 ..Default::default()
             };
             draws.push(DrawItem {
-                source: DrawSource::Primitives,
-                index_offset: slices.box_index_offset,
-                index_count: slices.box_index_count,
-                double_sided: false,
+                source: DrawSource::DynamicBatch,
+                index_offset: 0,
+                index_count: skid_idx_count,
+                double_sided: true,
                 cast_shadow: false,
                 texture_slot: 0,
             });
-            slab.push(DrawUniforms::from_transform_and_material(model, &mat, 0.0, [0.0; 4]));
+            slab.push(DrawUniforms::from_transform_and_material(
+                Mat4::IDENTITY,
+                &mat,
+                0.0,
+                [0.0; 4],
+            ));
         }
-
-        // Ground blood splats / pools (flattened glossy crimson discs)
-        for splat in extras.splats.iter().rev().take(96) {
-            if draws.len() >= MAX_DRAWS {
-                break;
-            }
-            let model = Mat4::from_translation(splat.pos + Vec3::new(0.0, 0.012, 0.0))
-                * Mat4::from_scale(Vec3::new(splat.radius, 0.012, splat.radius));
+        if splat_idx_count > 0 && draws.len() < MAX_DRAWS {
             let mat = MaterialAsset {
                 base_color: [0.22, 0.012, 0.012, 0.95],
                 roughness: 0.14,
@@ -477,14 +535,19 @@ pub fn collect_visible_draws(
                 ..Default::default()
             };
             draws.push(DrawItem {
-                source: DrawSource::Primitives,
-                index_offset: slices.sphere_index_offset,
-                index_count: slices.sphere_index_count,
-                double_sided: false,
+                source: DrawSource::DynamicBatch,
+                index_offset: skid_idx_count,
+                index_count: splat_idx_count,
+                double_sided: true,
                 cast_shadow: false,
                 texture_slot: 0,
             });
-            slab.push(DrawUniforms::from_transform_and_material(model, &mat, 0.0, [0.0; 4]));
+            slab.push(DrawUniforms::from_transform_and_material(
+                Mat4::IDENTITY,
+                &mat,
+                0.0,
+                [0.0; 4],
+            ));
         }
     }
 
@@ -507,6 +570,8 @@ pub struct SceneRenderer {
     asset_tex_maps: Vec<Vec<TextureHandle>>,
     draw_scratch: Vec<DrawItem>,
     slab_scratch: Vec<DrawUniforms>,
+    decal_verts: Vec<MeshVertex>,
+    decal_indices: Vec<u32>,
     quality: QualitySettings,
     width: u32,
     height: u32,
@@ -579,6 +644,8 @@ impl SceneRenderer {
             asset_tex_maps: vec![Vec::new()],
             draw_scratch: Vec::with_capacity(256),
             slab_scratch: Vec::with_capacity(256),
+            decal_verts: Vec::with_capacity(512),
+            decal_indices: Vec::with_capacity(1024),
             quality,
             width: w,
             height: h,
@@ -790,6 +857,19 @@ impl SceneRenderer {
         let (frame, vp) = view.build_frame_uniforms(webgpu_z, is_srgb, &self.quality, extras);
         let frustum = Frustum::from_view_proj(vp, webgpu_z);
 
+        let decal_counts = build_decal_batch_geometry(
+            extras.skids,
+            extras.splats,
+            &mut self.decal_verts,
+            &mut self.decal_indices,
+        );
+        if !self.decal_verts.is_empty() && !self.decal_indices.is_empty() {
+            match &mut self.backend {
+                ActiveBackend::WebGpu(b) => b.upload_decal_batch(&self.decal_verts, &self.decal_indices),
+                ActiveBackend::WebGl2(b) => b.upload_decal_batch(&self.decal_verts, &self.decal_indices),
+            }
+        }
+
         let culled = collect_visible_draws(
             &frustum,
             &self.env_prims,
@@ -798,6 +878,7 @@ impl SceneRenderer {
             graph,
             Some(self.prim_slices),
             extras,
+            decal_counts,
             &mut self.draw_scratch,
             &mut self.slab_scratch,
         );
@@ -861,6 +942,7 @@ mod tests {
             None,
             None,
             &extras,
+            (0, 0),
             &mut draws,
             &mut slab,
         );
@@ -914,7 +996,7 @@ mod tests {
 
         let mut draws = Vec::new();
         let mut slab = Vec::new();
-        let _ = collect_visible_draws(&fr, &[], &slots, &[], Some(&g1), None, &extras, &mut draws, &mut slab);
+        let _ = collect_visible_draws(&fr, &[], &slots, &[], Some(&g1), None, &extras, (0, 0), &mut draws, &mut slab);
         let slot0_draws = draws.iter().filter(|d| d.source == DrawSource::Asset(0)).count();
         let slot1_draws = draws.iter().filter(|d| d.source == DrawSource::Asset(1)).count();
         assert!(slot0_draws > 0, "expected primary GLB (slot 0) draws");
@@ -929,11 +1011,58 @@ mod tests {
             }
         }
         let tex_maps = vec![vec![TextureHandle(3)], Vec::new()];
-        let _ = collect_visible_draws(&fr, &[], &tex_slots, &tex_maps, Some(&g1), None, &extras, &mut draws, &mut slab);
+        let _ = collect_visible_draws(&fr, &[], &tex_slots, &tex_maps, Some(&g1), None, &extras, (0, 0), &mut draws, &mut slab);
         let textured_idx = draws
             .iter()
             .position(|d| d.texture_slot == 3)
             .expect("expected draw item bound to TextureHandle(3)");
         assert!((slab[textured_idx].mat_params[3] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decal_batching_collapses_150_skids_and_splats_into_two_draw_calls() {
+        let skids: Vec<SkidQuad> = (0..100)
+            .map(|i| SkidQuad {
+                p0: Vec3::new(0.0, 0.0, i as f32),
+                p1: Vec3::new(0.0, 0.0, i as f32 + 0.8),
+                width: 0.25,
+                alpha: 0.8,
+            })
+            .collect();
+        let splats: Vec<GoreSplat> = (0..50)
+            .map(|i| GoreSplat {
+                pos: Vec3::new(i as f32 * 0.5, 0.0, -2.0),
+                radius: 0.35,
+                target_radius: 0.35,
+            })
+            .collect();
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        let counts = build_decal_batch_geometry(&skids, &splats, &mut verts, &mut indices);
+        assert_eq!(counts.0, 100 * 6);
+        assert_eq!(counts.1, 50 * 24);
+
+        let view = SceneViewState {
+            eye: Vec3::new(0.0, 5.0, 10.0),
+            target: Vec3::ZERO,
+            fov_y_rad: 60.0_f32.to_radians(),
+            aspect: 1.77,
+            time_sec: 0.0,
+        };
+        let q = QualityTier::High.settings();
+        let extras = RenderFrameExtras {
+            skids: &skids,
+            splats: &splats,
+            ..Default::default()
+        };
+        let (_u, vp) = view.build_frame_uniforms(true, false, &q, &extras);
+        let fr = Frustum::from_view_proj(vp, true);
+        let (_pb, slices) = scene_mesh::build_unit_primitives_buffer();
+
+        let mut draws = Vec::new();
+        let mut slab = Vec::new();
+        let _ = collect_visible_draws(&fr, &[], &[], &[], None, Some(slices), &extras, counts, &mut draws, &mut slab);
+        assert_eq!(draws.len(), 2, "100 skids + 50 splats must collapse into 2 batched draw calls");
+        assert!(draws.iter().all(|d| d.source == DrawSource::DynamicBatch));
     }
 }

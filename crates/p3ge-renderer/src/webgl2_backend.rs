@@ -14,7 +14,10 @@ use crate::environment::{
 };
 use crate::quality::QualitySettings;
 use crate::scene_mesh::{MeshVertex, PackedBuffer};
-use crate::{BackendInfo, DrawItem, DrawSource, DrawUniforms, FrameUniforms, RenderStats};
+use crate::{
+    BackendInfo, DrawItem, DrawSource, DrawUniforms, FrameUniforms, RenderStats, MAX_DECAL_INDICES,
+    MAX_DECAL_VERTS,
+};
 use wasm_bindgen::JsCast;
 use web_sys::{
     HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlBuffer, WebGlFramebuffer, WebGlProgram,
@@ -549,6 +552,7 @@ pub struct WebGl2Backend {
     shadow: GlShadowTarget,
     env_gl: GlMeshBuf,
     prim_gl: GlMeshBuf,
+    decal_gl: GlMeshBuf,
     asset_gls: Vec<Option<GlMeshBuf>>,
     textures: Vec<WebGlTexture>,
     grass_vao: WebGlVertexArrayObject,
@@ -637,6 +641,7 @@ impl WebGl2Backend {
             .ok_or_else(|| String::from("create sky VAO failed"))?;
         let env_gl = create_gl_mesh(&gl, env_buf, Gl::STATIC_DRAW)?;
         let prim_gl = create_gl_mesh(&gl, prim_buf, Gl::STATIC_DRAW)?;
+        let decal_gl = create_gl_empty_mesh(&gl, MAX_DECAL_VERTS, MAX_DECAL_INDICES)?;
         let shadow = create_shadow_target(&gl, quality.shadow_resolution)?;
         let white_tex = create_gl_rgba_texture(&gl, 1, 1, &[255, 255, 255, 255])?;
 
@@ -773,6 +778,7 @@ impl WebGl2Backend {
             shadow,
             env_gl,
             prim_gl,
+            decal_gl,
             asset_gls: vec![None],
             textures: vec![white_tex],
             grass_vao,
@@ -867,6 +873,29 @@ impl WebGl2Backend {
         self.gl.delete_buffer(Some(&self.env_gl.ibo));
         if let Ok(new_buf) = create_gl_mesh(&self.gl, buf, Gl::STATIC_DRAW) {
             self.env_gl = new_buf;
+        }
+    }
+
+    pub fn upload_decal_batch(&mut self, verts: &[MeshVertex], indices: &[u32]) {
+        let vn = verts.len().min(MAX_DECAL_VERTS);
+        let in_ = indices.len().min(MAX_DECAL_INDICES);
+        if vn > 0 {
+            self.gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&self.decal_gl.vbo));
+            self.gl.buffer_sub_data_with_i32_and_u8_array(
+                Gl::ARRAY_BUFFER,
+                0,
+                bytemuck::cast_slice(&verts[..vn]),
+            );
+            self.gl.bind_buffer(Gl::ARRAY_BUFFER, None);
+        }
+        if in_ > 0 {
+            self.gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&self.decal_gl.ibo));
+            self.gl.buffer_sub_data_with_i32_and_u8_array(
+                Gl::ELEMENT_ARRAY_BUFFER,
+                0,
+                bytemuck::cast_slice(&indices[..in_]),
+            );
+            self.gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, None);
         }
     }
 
@@ -966,6 +995,7 @@ impl WebGl2Backend {
             let vao = match item.source {
                 DrawSource::Environment => &self.env_gl.vao,
                 DrawSource::Primitives => &self.prim_gl.vao,
+                DrawSource::DynamicBatch => &self.decal_gl.vao,
                 DrawSource::Asset(idx) => match self.asset_gls.get(idx).and_then(|a| a.as_ref()) {
                     Some(a) => &a.vao,
                     None => continue,
@@ -1049,6 +1079,7 @@ impl WebGl2Backend {
             let vao = match item.source {
                 DrawSource::Environment => &self.env_gl.vao,
                 DrawSource::Primitives => &self.prim_gl.vao,
+                DrawSource::DynamicBatch => &self.decal_gl.vao,
                 DrawSource::Asset(idx) => match self.asset_gls.get(idx).and_then(|a| a.as_ref()) {
                     Some(a) => &a.vao,
                     None => continue,
@@ -1292,4 +1323,32 @@ fn create_gl_rgba_texture(gl: &Gl, width: u32, height: u32, rgba: &[u8]) -> Resu
     .map_err(|e| format!("tex_image_2d failed: {e:?}"))?;
     gl.bind_texture(Gl::TEXTURE_2D, None);
     Ok(tex)
+}
+
+fn create_gl_empty_mesh(gl: &Gl, max_verts: usize, max_indices: usize) -> Result<GlMeshBuf, String> {
+    let vao = gl
+        .create_vertex_array()
+        .ok_or_else(|| String::from("create decal VAO failed"))?;
+    let vbo = gl.create_buffer().ok_or_else(|| String::from("create decal VBO failed"))?;
+    let ibo = gl.create_buffer().ok_or_else(|| String::from("create decal IBO failed"))?;
+
+    gl.bind_vertex_array(Some(&vao));
+    gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
+    gl.buffer_data_with_i32(
+        Gl::ARRAY_BUFFER,
+        (max_verts * core::mem::size_of::<MeshVertex>()) as i32,
+        Gl::DYNAMIC_DRAW,
+    );
+    let stride = core::mem::size_of::<MeshVertex>() as i32;
+    gl.enable_vertex_attrib_array(0);
+    gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
+    gl.enable_vertex_attrib_array(1);
+    gl.vertex_attrib_pointer_with_i32(1, 3, Gl::FLOAT, false, stride, 12);
+    gl.enable_vertex_attrib_array(2);
+    gl.vertex_attrib_pointer_with_i32(2, 2, Gl::FLOAT, false, stride, 24);
+
+    gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&ibo));
+    gl.buffer_data_with_i32(Gl::ELEMENT_ARRAY_BUFFER, (max_indices * 4) as i32, Gl::DYNAMIC_DRAW);
+    gl.bind_vertex_array(None);
+    Ok(GlMeshBuf { vao, vbo, ibo })
 }
