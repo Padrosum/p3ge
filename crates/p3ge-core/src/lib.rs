@@ -1,7 +1,9 @@
 //! Core engine primitives: fixed-timestep accumulator, deterministic Mulberry32 PRNG,
 //! unified input & action mapping, frame timing metrics, and runtime status snapshots.
 
+pub mod flow;
 pub mod input;
+pub use flow::{Cooldown, GameFlow, GameState, ScoreTracker, Timer};
 pub use input::{ActionMap, InputState};
 
 /// Version string reported by P3GE runtime status APIs.

@@ -621,6 +621,8 @@ mod editor_demo;
 #[cfg(target_arch = "wasm32")]
 mod project_demo;
 #[cfg(target_arch = "wasm32")]
+pub mod save_store;
+#[cfg(target_arch = "wasm32")]
 mod traffic_demo;
 #[cfg(target_arch = "wasm32")]
 mod vehicle_demo;
@@ -628,13 +630,15 @@ mod vehicle_demo;
 mod world_demo;
 
 #[cfg(target_arch = "wasm32")]
-pub use app_runner::{run_p3ge_game, GameContext, P3geGame};
+pub use app_runner::{run_p3ge_game, upload_glb_textures, GameContext, P3geGame};
 #[cfg(all(target_arch = "wasm32", feature = "editor"))]
 pub use editor_demo::start_p3ge_editor;
 #[cfg(target_arch = "wasm32")]
 pub use project_demo::start_p3ge_project;
 #[cfg(target_arch = "wasm32")]
 pub use runtime::start_p3ge_scene;
+#[cfg(target_arch = "wasm32")]
+pub use save_store::{HudOverlay, SaveStore};
 #[cfg(target_arch = "wasm32")]
 pub use traffic_demo::start_p3ge_traffic;
 #[cfg(target_arch = "wasm32")]

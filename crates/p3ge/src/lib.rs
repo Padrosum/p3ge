@@ -22,7 +22,10 @@ pub mod prelude {
     pub use p3ge_animation::{AnimationStateMachine, CpuSkinner, CutscenePlayer, RiderAnimator, SpringVec3};
     pub use p3ge_assets::{load_glb_bytes, LoadedGlb};
     pub use p3ge_audio::{AudioEngine, ListenerPose, SpatialParams};
-    pub use p3ge_core::{ActionMap, FixedTimestep, FrameMetrics, InputState, Mulberry32, RuntimeStatus, ENGINE_VERSION};
+    pub use p3ge_core::{
+        ActionMap, Cooldown, FixedTimestep, FrameMetrics, GameFlow, GameState, InputState,
+        Mulberry32, RuntimeStatus, ScoreTracker, Timer, ENGINE_VERSION,
+    };
     pub use p3ge_math::{Mat4, Quat, Vec3};
     pub use p3ge_physics::{
         Body, CharacterConfig, CharacterController, CharacterInput, RigidBody, RigidHit, RigidShape,
@@ -42,7 +45,7 @@ pub mod prelude {
     pub use p3ge_world::{Track, World, WorldData};
 
     #[cfg(target_arch = "wasm32")]
-    pub use p3ge_web::{run_p3ge_game, GameContext, P3geGame};
+    pub use p3ge_web::{run_p3ge_game, upload_glb_textures, GameContext, HudOverlay, P3geGame, SaveStore};
 }
 
 #[cfg(test)]
