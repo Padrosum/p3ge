@@ -19,6 +19,9 @@ struct FrameUniforms {
     post_params: vec4<f32>,
     push_pos: vec4<f32>,
     point_lights: array<PointLight, 8>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sun_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -92,14 +95,15 @@ fn vs_grass(v: GrassVertIn) -> GrassOut {
 fn fs_grass(in: GrassOut) -> @location(0) vec4<f32> {
     let l = normalize(u_frame.sun_dir.xyz);
     let ndl = max(l.y, 0.22);
-    let sun_lit = vec3<f32>(1.20, 0.98, 0.80) * ndl * 1.15;
-    let amb = vec3<f32>(0.34, 0.42, 0.52) * 0.55;
+    let sun_scale = clamp(u_frame.sun_color.w / 2.85, 0.15, 1.3);
+    let sun_lit = u_frame.sun_color.xyz * ndl * 1.15 * sun_scale;
+    let amb = vec3<f32>(0.34, 0.42, 0.52) * 0.55 * u_frame.sky_zenith.w;
     var lit = in.color * (sun_lit + amb);
 
     let dist = length(u_frame.camera_pos.xyz - in.world_pos);
     let fog_density = max(u_frame.post_params.w, 0.008);
     let fog_f = 1.0 - exp(-pow(dist * fog_density, 1.75));
-    let fog_col = vec3<f32>(0.74, 0.56, 0.44);
+    let fog_col = u_frame.sky_horizon.xyz * 0.85;
     lit = mix(lit, fog_col, clamp(fog_f, 0.0, 0.88));
     return vec4<f32>(lit, 1.0);
 }

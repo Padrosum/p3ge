@@ -8,10 +8,13 @@
 //! - Pooled billboard particles (soft alpha & additive glow), road skid marks, and gore splats
 //! - Dynamic quality tiers (`low`, `med`, `high`)
 
+pub mod atmosphere;
 pub mod csm;
 pub mod environment;
 pub mod quality;
 pub mod scene_mesh;
+
+pub use atmosphere::{AtmosphereConfig, WeatherKind};
 
 #[cfg(target_arch = "wasm32")]
 mod webgl2_backend;
@@ -36,7 +39,7 @@ use scene_mesh::{MeshVertex, PackedBuffer};
 /// Maximum number of per-draw slots in the persistent GPU uniform slab.
 pub const MAX_DRAWS: usize = 1024;
 
-/// Per-frame GPU uniform block (736 bytes, 16-byte aligned, matches all Phase 5 WGSL shaders).
+/// Per-frame GPU uniform block (784 bytes, 16-byte aligned, matches all WGSL shaders).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct FrameUniforms {
@@ -56,6 +59,12 @@ pub struct FrameUniforms {
     /// `xyz` = vehicle/character world pos for grass push, `w` = push radius
     pub push_pos: [f32; 4],
     pub point_lights: [GpuPointLight; MAX_POINT_LIGHTS],
+    /// `xyz` = sky zenith color, `w` = ambient scale
+    pub sky_zenith: [f32; 4],
+    /// `xyz` = sky horizon color, `w` = time_of_day (0..24)
+    pub sky_horizon: [f32; 4],
+    /// `xyz` = sun/moon light rgb, `w` = sun_intensity
+    pub sun_color: [f32; 4],
 }
 
 /// Per-draw GPU uniform block (exact 256 bytes for WebGPU dynamic uniform buffer alignment).
@@ -197,6 +206,7 @@ pub struct RenderFrameExtras<'a> {
     pub vehicle_dirt: [f32; 4],
     pub grass_push: [f32; 4],
     pub speed_kmh: f32,
+    pub atmosphere: Option<AtmosphereConfig>,
 }
 
 impl<'a> Default for RenderFrameExtras<'a> {
@@ -212,6 +222,7 @@ impl<'a> Default for RenderFrameExtras<'a> {
             vehicle_dirt: [0.0; 4],
             grass_push: [0.0, -1000.0, 0.0, 1.6],
             speed_kmh: 0.0,
+            atmosphere: None,
         }
     }
 }
@@ -242,7 +253,8 @@ impl SceneViewState {
         };
         let vp = proj * view;
         let inv_vp = vp.inverse();
-        let sun = Vec3::new(0.62, 0.36, -0.70).normalize();
+        let atmo = extras.atmosphere.unwrap_or_default();
+        let sun = atmo.sun_dir.normalize_or_zero();
         let gamma_inv = if is_srgb_surface { 1.0 } else { 1.0 / 2.2 };
 
         let csm = compute_cascades(
@@ -273,11 +285,14 @@ impl SceneViewState {
             csm_vp2: csm.light_view_proj[2],
             csm_splits: csm.splits,
             camera_pos: [self.eye.x, self.eye.y, self.eye.z, self.time_sec],
-            sun_dir: [sun.x, sun.y, sun.z, 1.18],
+            sun_dir: [sun.x, sun.y, sun.z, atmo.exposure],
             params: [gamma_inv, shadow_texel, extras.speed_kmh, light_count as f32],
-            post_params: [bloom_strength, ao_strength, quality.grass_radius, 0.011],
+            post_params: [bloom_strength, ao_strength, quality.grass_radius, atmo.fog_density],
             push_pos: extras.grass_push,
             point_lights: lights,
+            sky_zenith: atmo.sky_zenith_uniform(),
+            sky_horizon: atmo.sky_horizon_uniform(),
+            sun_color: atmo.sun_color_uniform(),
         };
         (uniforms, vp)
     }
@@ -814,7 +829,7 @@ mod tests {
 
     #[test]
     fn uniform_and_vertex_alignments_match_wgsl_spec() {
-        assert_eq!(core::mem::size_of::<FrameUniforms>(), 736);
+        assert_eq!(core::mem::size_of::<FrameUniforms>(), 784);
         assert_eq!(core::mem::size_of::<DrawUniforms>(), 256);
         assert_eq!(core::mem::size_of::<scene_mesh::MeshVertex>(), 32);
     }

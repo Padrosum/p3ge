@@ -54,6 +54,9 @@ in vec2 v_ndc;
 uniform mat4 u_inv_view_proj;
 uniform vec4 u_camera_pos;
 uniform vec4 u_sun_dir;
+uniform vec4 u_sky_zenith;
+uniform vec4 u_sky_horizon;
+uniform vec4 u_sun_color;
 out vec4 frag_color;
 
 vec3 aces_tonemap(vec3 x) {
@@ -62,16 +65,18 @@ vec3 aces_tonemap(vec3 x) {
 
 vec3 sky_color(vec3 dir, vec3 sun_dir) {
     float h = clamp(dir.y, -0.25, 1.0);
-    vec3 zenith = vec3(0.09, 0.23, 0.48);
-    vec3 horizon = vec3(0.92, 0.64, 0.44);
-    vec3 ground_haze = vec3(0.22, 0.19, 0.18);
+    vec3 zenith = u_sky_zenith.xyz;
+    vec3 horizon = u_sky_horizon.xyz;
+    vec3 ground_haze = vec3(0.22, 0.19, 0.18) * u_sky_zenith.w;
     float sky_t = pow(clamp(max(h, 0.0), 0.0, 1.0), 0.50);
     vec3 col = mix(horizon, zenith, sky_t);
     if (h < 0.0) {
         col = mix(horizon * 0.70, ground_haze, clamp(-h * 4.0, 0.0, 1.0));
     }
     float s = max(dot(dir, sun_dir), 0.0);
-    col += vec3(1.0, 0.88, 0.66) * (pow(s, 900.0) * 5.2 + pow(s, 10.0) * 0.38);
+    vec3 sun_tint = u_sun_color.xyz / max(u_sun_color.x, 0.4);
+    float sun_glow = clamp(u_sun_color.w / 2.85, 0.15, 1.3);
+    col += sun_tint * (pow(s, 900.0) * 5.2 + pow(s, 10.0) * 0.38) * sun_glow;
     return col;
 }
 
@@ -127,6 +132,9 @@ in vec2 v_ndc;
 
 uniform vec4 u_camera_pos;
 uniform vec4 u_sun_dir;
+uniform vec4 u_sky_zenith;
+uniform vec4 u_sky_horizon;
+uniform vec4 u_sun_color;
 uniform vec4 u_params;
 uniform vec4 u_post_params;
 uniform mat4 u_csm_vp0;
@@ -171,16 +179,18 @@ vec3 aces_tonemap(vec3 x) {
 
 vec3 sky_color(vec3 dir, vec3 sun_dir) {
     float h = clamp(dir.y, -0.25, 1.0);
-    vec3 zenith = vec3(0.09, 0.23, 0.48);
-    vec3 horizon = vec3(0.92, 0.64, 0.44);
-    vec3 ground_haze = vec3(0.22, 0.19, 0.18);
+    vec3 zenith = u_sky_zenith.xyz;
+    vec3 horizon = u_sky_horizon.xyz;
+    vec3 ground_haze = vec3(0.22, 0.19, 0.18) * u_sky_zenith.w;
     float sky_t = pow(clamp(max(h, 0.0), 0.0, 1.0), 0.50);
     vec3 col = mix(horizon, zenith, sky_t);
     if (h < 0.0) {
         col = mix(horizon * 0.70, ground_haze, clamp(-h * 4.0, 0.0, 1.0));
     }
     float s = max(dot(dir, sun_dir), 0.0);
-    col += vec3(1.0, 0.88, 0.66) * (pow(s, 900.0) * 5.2 + pow(s, 10.0) * 0.38);
+    vec3 sun_tint = u_sun_color.xyz / max(u_sun_color.x, 0.4);
+    float sun_glow = clamp(u_sun_color.w / 2.85, 0.15, 1.3);
+    col += sun_tint * (pow(s, 900.0) * 5.2 + pow(s, 10.0) * 0.38) * sun_glow;
     return col;
 }
 
@@ -311,7 +321,7 @@ void main() {
     float a = roughness * roughness;
     vec3 spec = (d_ggx(ndh, a) * g_smith(ndv, ndl, roughness) * f) / max(4.0 * ndv * ndl, 1e-4);
     vec3 kd = (vec3(1.0) - f) * (1.0 - metallic);
-    vec3 sun_radiance = vec3(1.24, 0.99, 0.80) * 2.85;
+    vec3 sun_radiance = u_sun_color.xyz * u_sun_color.w;
     vec3 lit = (kd * albedo / PI + spec) * sun_radiance * ndl * shadow;
 
     if (clearcoat > 0.01) {
@@ -342,7 +352,9 @@ void main() {
         lit += (p_kd * albedo / PI + p_spec) * u_light_col[li].rgb * u_light_col[li].w * att * p_ndl;
     }
 
-    vec3 hemi = mix(vec3(0.24, 0.21, 0.18), vec3(0.42, 0.56, 0.78), n.y * 0.5 + 0.5);
+    float amb = u_sky_zenith.w;
+    vec3 sky_hemi = mix(vec3(0.08, 0.12, 0.22), vec3(0.42, 0.56, 0.78), clamp(amb, 0.0, 1.2));
+    vec3 hemi = mix(vec3(0.24, 0.21, 0.18) * amb, sky_hemi, n.y * 0.5 + 0.5);
     vec3 f_env = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - ndv, 5.0);
     vec3 r_dir = reflect(-v, n);
     vec3 sky_refl = mix(sky_color(r_dir, l), hemi * 1.15, roughness * roughness);
@@ -439,6 +451,9 @@ in vec3 v_color;
 in vec3 v_world_pos;
 uniform vec4 u_camera_pos;
 uniform vec4 u_sun_dir;
+uniform vec4 u_sky_zenith;
+uniform vec4 u_sky_horizon;
+uniform vec4 u_sun_color;
 uniform vec4 u_post_params;
 out vec4 frag_color;
 
@@ -449,10 +464,11 @@ vec3 aces_tonemap(vec3 x) {
 void main() {
     vec3 l = normalize(u_sun_dir.xyz);
     float ndl = max(l.y, 0.22);
-    vec3 lit = v_color * (vec3(1.20, 0.98, 0.80) * ndl * 1.15 + vec3(0.34, 0.42, 0.52) * 0.55);
+    float sun_scale = clamp(u_sun_color.w / 2.85, 0.15, 1.3);
+    vec3 lit = v_color * (u_sun_color.xyz * ndl * 1.15 * sun_scale + vec3(0.34, 0.42, 0.52) * 0.55 * u_sky_zenith.w);
     float dist = length(u_camera_pos.xyz - v_world_pos);
     float fog_f = 1.0 - exp(-pow(dist * max(u_post_params.w, 0.008), 1.75));
-    lit = mix(lit, vec3(0.74, 0.56, 0.44), clamp(fog_f, 0.0, 0.88));
+    lit = mix(lit, u_sky_horizon.xyz * 0.85, clamp(fog_f, 0.0, 0.88));
     vec3 mapped = pow(aces_tonemap(lit * u_sun_dir.w), vec3(1.0 / 2.2));
     frag_color = vec4(mapped, 1.0);
 }
@@ -547,6 +563,9 @@ pub struct WebGl2Backend {
     u_sky_inv_vp: Option<WebGlUniformLocation>,
     u_sky_cam: Option<WebGlUniformLocation>,
     u_sky_sun: Option<WebGlUniformLocation>,
+    u_sky_zenith: Option<WebGlUniformLocation>,
+    u_sky_horizon: Option<WebGlUniformLocation>,
+    u_sky_sun_col: Option<WebGlUniformLocation>,
     u_pbr_vp: Option<WebGlUniformLocation>,
     u_pbr_model: Option<WebGlUniformLocation>,
     u_pbr_norm0: Option<WebGlUniformLocation>,
@@ -554,6 +573,9 @@ pub struct WebGl2Backend {
     u_pbr_norm2: Option<WebGlUniformLocation>,
     u_pbr_cam: Option<WebGlUniformLocation>,
     u_pbr_sun: Option<WebGlUniformLocation>,
+    u_pbr_zenith: Option<WebGlUniformLocation>,
+    u_pbr_horizon: Option<WebGlUniformLocation>,
+    u_pbr_sun_col: Option<WebGlUniformLocation>,
     u_pbr_params: Option<WebGlUniformLocation>,
     u_pbr_post: Option<WebGlUniformLocation>,
     u_pbr_csm0: Option<WebGlUniformLocation>,
@@ -568,6 +590,9 @@ pub struct WebGl2Backend {
     u_gr_vp: Option<WebGlUniformLocation>,
     u_gr_cam: Option<WebGlUniformLocation>,
     u_gr_sun: Option<WebGlUniformLocation>,
+    u_gr_zenith: Option<WebGlUniformLocation>,
+    u_gr_horizon: Option<WebGlUniformLocation>,
+    u_gr_sun_col: Option<WebGlUniformLocation>,
     u_gr_post: Option<WebGlUniformLocation>,
     u_gr_push: Option<WebGlUniformLocation>,
     u_pt_vp: Option<WebGlUniformLocation>,
@@ -675,6 +700,9 @@ impl WebGl2Backend {
         let u_sky_inv_vp = gl.get_uniform_location(&sky_prog, "u_inv_view_proj");
         let u_sky_cam = gl.get_uniform_location(&sky_prog, "u_camera_pos");
         let u_sky_sun = gl.get_uniform_location(&sky_prog, "u_sun_dir");
+        let u_sky_zenith = gl.get_uniform_location(&sky_prog, "u_sky_zenith");
+        let u_sky_horizon = gl.get_uniform_location(&sky_prog, "u_sky_horizon");
+        let u_sky_sun_col = gl.get_uniform_location(&sky_prog, "u_sun_color");
 
         let u_pbr_vp = gl.get_uniform_location(&pbr_prog, "u_view_proj");
         let u_pbr_model = gl.get_uniform_location(&pbr_prog, "u_model");
@@ -683,6 +711,9 @@ impl WebGl2Backend {
         let u_pbr_norm2 = gl.get_uniform_location(&pbr_prog, "u_norm2");
         let u_pbr_cam = gl.get_uniform_location(&pbr_prog, "u_camera_pos");
         let u_pbr_sun = gl.get_uniform_location(&pbr_prog, "u_sun_dir");
+        let u_pbr_zenith = gl.get_uniform_location(&pbr_prog, "u_sky_zenith");
+        let u_pbr_horizon = gl.get_uniform_location(&pbr_prog, "u_sky_horizon");
+        let u_pbr_sun_col = gl.get_uniform_location(&pbr_prog, "u_sun_color");
         let u_pbr_params = gl.get_uniform_location(&pbr_prog, "u_params");
         let u_pbr_post = gl.get_uniform_location(&pbr_prog, "u_post_params");
         let u_pbr_csm0 = gl.get_uniform_location(&pbr_prog, "u_csm_vp0");
@@ -698,6 +729,9 @@ impl WebGl2Backend {
         let u_gr_vp = gl.get_uniform_location(&grass_prog, "u_view_proj");
         let u_gr_cam = gl.get_uniform_location(&grass_prog, "u_camera_pos");
         let u_gr_sun = gl.get_uniform_location(&grass_prog, "u_sun_dir");
+        let u_gr_zenith = gl.get_uniform_location(&grass_prog, "u_sky_zenith");
+        let u_gr_horizon = gl.get_uniform_location(&grass_prog, "u_sky_horizon");
+        let u_gr_sun_col = gl.get_uniform_location(&grass_prog, "u_sun_color");
         let u_gr_post = gl.get_uniform_location(&grass_prog, "u_post_params");
         let u_gr_push = gl.get_uniform_location(&grass_prog, "u_push_pos");
 
@@ -752,6 +786,9 @@ impl WebGl2Backend {
             u_sky_inv_vp,
             u_sky_cam,
             u_sky_sun,
+            u_sky_zenith,
+            u_sky_horizon,
+            u_sky_sun_col,
             u_pbr_vp,
             u_pbr_model,
             u_pbr_norm0,
@@ -759,6 +796,9 @@ impl WebGl2Backend {
             u_pbr_norm2,
             u_pbr_cam,
             u_pbr_sun,
+            u_pbr_zenith,
+            u_pbr_horizon,
+            u_pbr_sun_col,
             u_pbr_params,
             u_pbr_post,
             u_pbr_csm0,
@@ -773,6 +813,9 @@ impl WebGl2Backend {
             u_gr_vp,
             u_gr_cam,
             u_gr_sun,
+            u_gr_zenith,
+            u_gr_horizon,
+            u_gr_sun_col,
             u_gr_post,
             u_gr_push,
             u_pt_vp,
@@ -957,6 +1000,9 @@ impl WebGl2Backend {
         gl.uniform_matrix4fv_with_f32_array(self.u_sky_inv_vp.as_ref(), false, &frame.inv_view_proj);
         gl.uniform4fv_with_f32_array(self.u_sky_cam.as_ref(), &frame.camera_pos);
         gl.uniform4fv_with_f32_array(self.u_sky_sun.as_ref(), &frame.sun_dir);
+        gl.uniform4fv_with_f32_array(self.u_sky_zenith.as_ref(), &frame.sky_zenith);
+        gl.uniform4fv_with_f32_array(self.u_sky_horizon.as_ref(), &frame.sky_horizon);
+        gl.uniform4fv_with_f32_array(self.u_sky_sun_col.as_ref(), &frame.sun_color);
         gl.bind_vertex_array(Some(&self.sky_vao));
         gl.draw_arrays(Gl::TRIANGLES, 0, 3);
         draw_calls += 1;
@@ -973,6 +1019,9 @@ impl WebGl2Backend {
         gl.uniform_matrix4fv_with_f32_array(self.u_pbr_csm0.as_ref(), false, &frame.csm_vp0);
         gl.uniform4fv_with_f32_array(self.u_pbr_cam.as_ref(), &frame.camera_pos);
         gl.uniform4fv_with_f32_array(self.u_pbr_sun.as_ref(), &frame.sun_dir);
+        gl.uniform4fv_with_f32_array(self.u_pbr_zenith.as_ref(), &frame.sky_zenith);
+        gl.uniform4fv_with_f32_array(self.u_pbr_horizon.as_ref(), &frame.sky_horizon);
+        gl.uniform4fv_with_f32_array(self.u_pbr_sun_col.as_ref(), &frame.sun_color);
         gl.uniform4fv_with_f32_array(self.u_pbr_params.as_ref(), &frame.params);
         gl.uniform4fv_with_f32_array(self.u_pbr_post.as_ref(), &frame.post_params);
 
@@ -1053,6 +1102,9 @@ impl WebGl2Backend {
             gl.uniform_matrix4fv_with_f32_array(self.u_gr_vp.as_ref(), false, &frame.view_proj);
             gl.uniform4fv_with_f32_array(self.u_gr_cam.as_ref(), &frame.camera_pos);
             gl.uniform4fv_with_f32_array(self.u_gr_sun.as_ref(), &frame.sun_dir);
+            gl.uniform4fv_with_f32_array(self.u_gr_zenith.as_ref(), &frame.sky_zenith);
+            gl.uniform4fv_with_f32_array(self.u_gr_horizon.as_ref(), &frame.sky_horizon);
+            gl.uniform4fv_with_f32_array(self.u_gr_sun_col.as_ref(), &frame.sun_color);
             gl.uniform4fv_with_f32_array(self.u_gr_post.as_ref(), &frame.post_params);
             gl.uniform4fv_with_f32_array(self.u_gr_push.as_ref(), &frame.push_pos);
             gl.bind_vertex_array(Some(&self.grass_vao));

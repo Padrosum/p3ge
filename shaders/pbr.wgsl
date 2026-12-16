@@ -22,6 +22,9 @@ struct FrameUniforms {
     post_params: vec4<f32>,  // x = bloom, y = ao, z = grass_radius, w = fog_density
     push_pos: vec4<f32>,
     point_lights: array<PointLight, 8>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sun_color: vec4<f32>,
 };
 
 // 256-byte aligned per-draw uniform block.
@@ -143,16 +146,19 @@ fn triplanar_noise(wp: vec3<f32>, wn: vec3<f32>, scale: f32) -> f32 {
 
 fn sky_radiance(dir: vec3<f32>, sun_dir: vec3<f32>) -> vec3<f32> {
     let h = clamp(dir.y, -0.25, 1.0);
-    let zenith = vec3<f32>(0.09, 0.23, 0.48);
-    let horizon = vec3<f32>(0.92, 0.64, 0.44);
-    let ground_haze = vec3<f32>(0.22, 0.19, 0.18);
+    let zenith = u_frame.sky_zenith.xyz;
+    let horizon = u_frame.sky_horizon.xyz;
+    let amb = u_frame.sky_zenith.w;
+    let ground_haze = vec3<f32>(0.22, 0.19, 0.18) * amb;
     let sky_t = pow(clamp(max(h, 0.0), 0.0, 1.0), 0.50);
     var col = mix(horizon, zenith, sky_t);
     if (h < 0.0) {
         col = mix(horizon * 0.70, ground_haze, clamp(-h * 4.0, 0.0, 1.0));
     }
     let s = max(dot(dir, sun_dir), 0.0);
-    col += vec3<f32>(1.0, 0.88, 0.66) * (pow(s, 900.0) * 5.2 + pow(s, 10.0) * 0.38);
+    let sun_tint = u_frame.sun_color.xyz / max(u_frame.sun_color.x, 0.4);
+    let sun_glow = clamp(u_frame.sun_color.w / 2.85, 0.15, 1.3);
+    col += sun_tint * (pow(s, 900.0) * 5.2 + pow(s, 10.0) * 0.38) * sun_glow;
     return col;
 }
 
@@ -315,7 +321,7 @@ fn fs_pbr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
     let g = g_smith(ndv, ndl, roughness);
     let spec = (ndf * g * f) / max(4.0 * ndv * ndl, 1e-4);
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
-    let sun_radiance = vec3<f32>(1.24, 0.99, 0.80) * 2.85;
+    let sun_radiance = u_frame.sun_color.xyz * u_frame.sun_color.w;
     var lit = (kd * albedo / PI + spec) * sun_radiance * ndl * shadow;
 
     // Clearcoat layer
@@ -360,8 +366,9 @@ fn fs_pbr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
     }
 
     // Hemisphere diffuse + sky-reflection IBL
-    let sky_hemi = vec3<f32>(0.42, 0.56, 0.78);
-    let ground_hemi = vec3<f32>(0.24, 0.21, 0.18);
+    let amb = u_frame.sky_zenith.w;
+    let sky_hemi = mix(vec3<f32>(0.08, 0.12, 0.22), vec3<f32>(0.42, 0.56, 0.78), clamp(amb, 0.0, 1.2));
+    let ground_hemi = vec3<f32>(0.24, 0.21, 0.18) * amb;
     let hemi = mix(ground_hemi, sky_hemi, n.y * 0.5 + 0.5);
     let f_env = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - ndv, 5.0);
     let r_dir = reflect(-v, n);

@@ -29,7 +29,8 @@ pub mod prelude {
     };
     pub use p3ge_renderer::quality::QualityTier;
     pub use p3ge_renderer::{
-        ExtraDraw, ExtraShape, MeshHandle, RenderFrameExtras, SceneInstance, SceneViewState, TextureHandle,
+        AtmosphereConfig, ExtraDraw, ExtraShape, MeshHandle, RenderFrameExtras, SceneInstance,
+        SceneViewState, TextureHandle, WeatherKind,
     };
     #[cfg(target_arch = "wasm32")]
     pub use p3ge_renderer::SceneRenderer;

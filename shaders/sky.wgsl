@@ -20,6 +20,9 @@ struct FrameUniforms {
     post_params: vec4<f32>,
     push_pos: vec4<f32>,
     point_lights: array<PointLight, 8>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sun_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -32,9 +35,10 @@ struct SkyOut {
 
 fn sky_radiance(dir: vec3<f32>, sun_dir: vec3<f32>) -> vec3<f32> {
     let h = clamp(dir.y, -0.25, 1.0);
-    let zenith = vec3<f32>(0.09, 0.23, 0.48);
-    let horizon = vec3<f32>(0.92, 0.64, 0.44);
-    let ground_haze = vec3<f32>(0.22, 0.19, 0.18);
+    let zenith = u_frame.sky_zenith.xyz;
+    let horizon = u_frame.sky_horizon.xyz;
+    let amb = u_frame.sky_zenith.w;
+    let ground_haze = vec3<f32>(0.22, 0.19, 0.18) * amb;
 
     let sky_t = pow(clamp(max(h, 0.0), 0.0, 1.0), 0.50);
     var col = mix(horizon, zenith, sky_t);
@@ -42,9 +46,10 @@ fn sky_radiance(dir: vec3<f32>, sun_dir: vec3<f32>) -> vec3<f32> {
         col = mix(horizon * 0.70, ground_haze, clamp(-h * 4.0, 0.0, 1.0));
     }
 
-    // Legacy P3GE golden-hour sun disc + atmospheric Mie halo (pow(s, 900) + pow(s, 10))
     let s = max(dot(dir, sun_dir), 0.0);
-    col += vec3<f32>(1.0, 0.88, 0.66) * (pow(s, 900.0) * 5.2 + pow(s, 10.0) * 0.38);
+    let sun_tint = u_frame.sun_color.xyz / max(u_frame.sun_color.x, 0.4);
+    let sun_glow = clamp(u_frame.sun_color.w / 2.85, 0.15, 1.3);
+    col += sun_tint * (pow(s, 900.0) * 5.2 + pow(s, 10.0) * 0.38) * sun_glow;
     return col;
 }
 

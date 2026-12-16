@@ -19,6 +19,9 @@ struct FrameUniforms {
     post_params: vec4<f32>,
     push_pos: vec4<f32>,
     point_lights: array<PointLight, 8>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sun_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
