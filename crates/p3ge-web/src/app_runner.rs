@@ -39,6 +39,19 @@ impl GameContext {
         self.width.min(self.height).max(320) as f32
     }
 
+    /// Requests browser Pointer Lock on the active canvas (for FPS/TPS mouse look).
+    pub fn request_pointer_lock(&self) {
+        let el: &web_sys::Element = self.canvas.as_ref();
+        el.request_pointer_lock();
+    }
+
+    /// Exits Pointer Lock if active.
+    pub fn exit_pointer_lock(&self) {
+        if let Some(doc) = self.window.document() {
+            doc.exit_pointer_lock();
+        }
+    }
+
     pub fn base_status_js(&self) -> JsValue {
         let obj = js_sys::Object::new();
         let set = |k: &str, v: JsValue| {
@@ -108,6 +121,7 @@ impl<G: P3geGame> RunnerState<G> {
         };
         self.last_raf_ms = Some(ts_ms);
         self.sync_canvas_size();
+        poll_primary_gamepad(&self.ctx.window, &mut self.ctx.input);
 
         let t0 = self.ctx.window.performance().map(|p| p.now()).unwrap_or(ts_ms);
         let alpha = if self.ctx.paused {
@@ -185,14 +199,31 @@ fn attach_listeners<G: P3geGame>(st: &Rc<RefCell<RunnerState<G>>>, canvas: &Html
         let mut r = s4.borrow_mut();
         let x = e.client_x() as f32;
         let y = e.client_y() as f32;
-        let dx = x - r.last_ptr_x;
-        let dy = y - r.last_ptr_y;
+        let (dx, dy) = if r.ctx.input.pointer_locked {
+            (e.movement_x() as f32, e.movement_y() as f32)
+        } else {
+            (x - r.last_ptr_x, y - r.last_ptr_y)
+        };
         r.last_ptr_x = x;
         r.last_ptr_y = y;
         r.ctx.input.on_pointer_move(x, y, dx, dy, e.buttons());
     });
     let _ = canvas.add_event_listener_with_callback("pointermove", pm.as_ref().unchecked_ref());
     pm.forget();
+
+    if let Some(doc) = window.document() {
+        let s_pl = Rc::clone(st);
+        let doc_pl = doc.clone();
+        let canvas_el: web_sys::Element = canvas.clone().into();
+        let plc = Closure::<dyn FnMut()>::new(move || {
+            let locked = doc_pl
+                .pointer_lock_element()
+                .is_some_and(|el| el == canvas_el);
+            s_pl.borrow_mut().ctx.input.on_pointer_lock_change(locked);
+        });
+        let _ = doc.add_event_listener_with_callback("pointerlockchange", plc.as_ref().unchecked_ref());
+        plc.forget();
+    }
 
     let s5 = Rc::clone(st);
     let pu = Closure::<dyn FnMut(PointerEvent)>::new(move |e: PointerEvent| {
@@ -265,7 +296,49 @@ fn expose_api<G: P3geGame>(st: &Rc<RefCell<RunnerState<G>>>, window: &Window) {
     let _ = js_sys::Reflect::set(&api, &JsValue::from_str("setQualityTier"), qual_fn.as_ref());
     qual_fn.forget();
 
+    let s7 = Rc::clone(st);
+    let pl_fn = Closure::<dyn FnMut()>::new(move || {
+        s7.borrow().ctx.request_pointer_lock();
+    });
+    let _ = js_sys::Reflect::set(&api, &JsValue::from_str("requestPointerLock"), pl_fn.as_ref());
+    pl_fn.forget();
+
     let _ = js_sys::Reflect::set(window, &JsValue::from_str("p3geRust"), &api);
+}
+
+fn poll_primary_gamepad(window: &Window, input: &mut InputState) {
+    let Ok(pads) = window.navigator().get_gamepads() else {
+        return;
+    };
+    let mut found = false;
+    for i in 0..pads.length() {
+        let val = pads.get(i);
+        let Ok(pad) = val.dyn_into::<web_sys::Gamepad>() else {
+            continue;
+        };
+        if !pad.connected() {
+            continue;
+        }
+        found = true;
+        let axes = pad.axes();
+        let ax = |idx: u32| axes.get(idx).as_f64().unwrap_or(0.0) as f32;
+        input.set_gamepad_axes(ax(0), -ax(1), ax(2), ax(3));
+        let btns = pad.buttons();
+        let btn = |idx: u32| {
+            btns.get(idx)
+                .dyn_into::<web_sys::GamepadButton>()
+                .map(|b| b.pressed())
+                .unwrap_or(false)
+        };
+        input.set_gamepad_action("jump", btn(0));
+        input.set_gamepad_action("interact", btn(2));
+        input.set_gamepad_action("sprint", btn(10) || btn(4) || btn(6));
+        input.set_gamepad_action("pause", btn(9));
+        break;
+    }
+    if !found {
+        input.set_gamepad_axes(0.0, 0.0, 0.0, 0.0);
+    }
 }
 
 /// Initializes renderer + input + fixed-step rAF loop and runs `game` on `#canvas_id`.

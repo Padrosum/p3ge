@@ -24,16 +24,16 @@ pub mod prelude {
     pub use p3ge_core::{ActionMap, FixedTimestep, FrameMetrics, InputState, Mulberry32, RuntimeStatus, ENGINE_VERSION};
     pub use p3ge_math::{Mat4, Quat, Vec3};
     pub use p3ge_physics::{
-        Body, RigidBody, RigidHit, RigidShape, RigidWorld, RiderRagdoll, SpatialHashGrid, TriggerEvent,
-        TriggerVolume,
+        Body, CharacterConfig, CharacterController, CharacterInput, RigidBody, RigidHit, RigidShape,
+        RigidWorld, RiderRagdoll, SpatialHashGrid, TriggerEvent, TriggerVolume,
     };
     pub use p3ge_renderer::quality::QualityTier;
     pub use p3ge_renderer::{ExtraDraw, ExtraShape, RenderFrameExtras, SceneViewState};
     #[cfg(target_arch = "wasm32")]
     pub use p3ge_renderer::SceneRenderer;
     pub use p3ge_scene::{
-        CameraMode, CameraTarget, ChaseCamera, EntityKind, ProjectManifest, SceneDocument, SceneEntity,
-        SceneGraph, Transform,
+        CameraMode, CameraRig, CameraRigMode, CameraTarget, ChaseCamera, EntityKind, ProjectManifest,
+        SceneDocument, SceneEntity, SceneGraph, Transform,
     };
     pub use p3ge_world::{Track, World, WorldData};
 

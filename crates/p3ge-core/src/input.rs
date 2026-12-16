@@ -15,6 +15,10 @@ pub struct InputState {
     pub wheel_delta: f32,
     pub touch_move: [f32; 2],
     touch_actions: BTreeSet<String>,
+    pub gamepad_move: [f32; 2],
+    pub gamepad_look: [f32; 2],
+    gamepad_actions: BTreeSet<String>,
+    gamepad_just_pressed: BTreeSet<String>,
 }
 
 impl InputState {
@@ -62,11 +66,37 @@ impl InputState {
         }
     }
 
+    pub fn on_pointer_lock_change(&mut self, locked: bool) {
+        self.pointer_locked = locked;
+    }
+
+    /// Updates analog gamepad stick axes (`move` left stick, `look` right stick) with deadzone.
+    pub fn set_gamepad_axes(&mut self, move_x: f32, move_y: f32, look_x: f32, look_y: f32) {
+        let dz = |v: f32| if v.abs() < 0.14 { 0.0 } else { v.clamp(-1.0, 1.0) };
+        self.gamepad_move = [dz(move_x), dz(move_y)];
+        self.gamepad_look = [dz(look_x), dz(look_y)];
+    }
+
+    /// Updates a named gamepad button action (`"jump"`, `"sprint"`, `"interact"`, etc.).
+    pub fn set_gamepad_action(&mut self, action: &str, active: bool) {
+        if active {
+            if !self.gamepad_actions.contains(action) {
+                self.gamepad_just_pressed.insert(action.to_string());
+            }
+            self.gamepad_actions.insert(action.to_string());
+        } else {
+            self.gamepad_actions.remove(action);
+        }
+    }
+
     /// Clears all held keys/buttons (e.g. on window blur) so inputs never stick.
     pub fn clear_held(&mut self) {
         self.keys_down.clear();
         self.touch_actions.clear();
         self.touch_move = [0.0, 0.0];
+        self.gamepad_actions.clear();
+        self.gamepad_move = [0.0, 0.0];
+        self.gamepad_look = [0.0, 0.0];
         self.pointer_buttons = 0;
     }
 
@@ -74,6 +104,7 @@ impl InputState {
     pub fn end_frame(&mut self) {
         self.keys_just_pressed.clear();
         self.keys_just_released.clear();
+        self.gamepad_just_pressed.clear();
         self.pointer_delta = [0.0, 0.0];
         self.wheel_delta = 0.0;
     }
@@ -136,7 +167,7 @@ impl ActionMap {
     }
 
     pub fn is_down(&self, input: &InputState, action: &str) -> bool {
-        if input.touch_actions.contains(action) {
+        if input.touch_actions.contains(action) || input.gamepad_actions.contains(action) {
             return true;
         }
         self.bindings
@@ -145,6 +176,9 @@ impl ActionMap {
     }
 
     pub fn is_just_pressed(&self, input: &InputState, action: &str) -> bool {
+        if input.gamepad_just_pressed.contains(action) {
+            return true;
+        }
         self.bindings
             .get(action)
             .is_some_and(|keys| keys.iter().any(|k| input.is_key_just_pressed(k)))
@@ -157,12 +191,12 @@ impl ActionMap {
         pos - neg
     }
 
-    /// Returns normalized `[x, y]` movement vector combining keyboard actions and `input.touch_move`.
+    /// Returns normalized `[x, y]` movement vector combining keyboard, touch, and gamepad inputs.
     pub fn move_2d(&self, input: &InputState) -> [f32; 2] {
         let kx = self.axis(input, "move_left", "move_right");
         let ky = self.axis(input, "move_back", "move_forward");
-        let mut x = (kx + input.touch_move[0]).clamp(-1.0, 1.0);
-        let mut y = (ky + input.touch_move[1]).clamp(-1.0, 1.0);
+        let mut x = (kx + input.touch_move[0] + input.gamepad_move[0]).clamp(-1.0, 1.0);
+        let mut y = (ky + input.touch_move[1] + input.gamepad_move[1]).clamp(-1.0, 1.0);
         let len2 = x * x + y * y;
         if len2 > 1.0 {
             let inv = 1.0 / len2.sqrt();
@@ -207,5 +241,18 @@ mod tests {
 
         inp.clear_held();
         assert!(!map.is_down(&inp, "move_forward"));
+
+        // Gamepad deadzone + action edge + pointer lock
+        inp.set_gamepad_axes(0.05, 0.8, -0.5, 0.02);
+        assert_eq!(inp.gamepad_move[0], 0.0);
+        assert!((inp.gamepad_move[1] - 0.8).abs() < 1e-5);
+        assert!((map.move_2d(&inp)[1] - 0.8).abs() < 1e-5);
+        inp.set_gamepad_action("jump", true);
+        assert!(map.is_just_pressed(&inp, "jump"));
+        inp.end_frame();
+        assert!(map.is_down(&inp, "jump"));
+        assert!(!map.is_just_pressed(&inp, "jump"));
+        inp.on_pointer_lock_change(true);
+        assert!(inp.pointer_locked);
     }
 }

@@ -2,11 +2,13 @@
 //! 15-joint articulated [`Body`], and 19-bone `120 Hz` skinned [`RiderRagdoll`].
 
 pub mod body;
+pub mod character;
 pub mod ragdoll;
 pub mod rigidbody;
 pub mod spatial;
 
 pub use body::{Body, BodyColors, BodyHit, BodyLimbDraw, BodyPart, BodyPoseParams, Joint, JOINT_COUNT};
+pub use character::{CharacterConfig, CharacterController, CharacterInput};
 pub use ragdoll::RiderRagdoll;
 pub use rigidbody::{
     RigidBody, RigidHit, RigidShape, RigidWorld, TriggerEvent, TriggerVolume, VehicleRigidFeedback,
