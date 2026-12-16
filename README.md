@@ -4,7 +4,9 @@
   <img src="docs/assets/p3ge-logo.png" alt="P3GE Logo" width="160" />
 </p>
 
-Tarayıcıda ve mobilde **derleme/paketleyici olmadan** çalışan, `three.js` + kodla üretilen **Blender** varlık hattına dayalı açık kaynaklı 3B web oyun motoru.
+Tarayıcıda ve mobilde çalışan, **Rust + WebAssembly + WebGPU (`wgpu`/WGSL)** birincil çizicili, saf-MIT WebGL2 yedekli ve tarayıcı içi görsel editörlü açık kaynaklı 3B oyun motoru (eski Three.js sürümü `legacy/threejs/` altında arşivlenmiştir).
+
+> **Belgeler:** Kapsamlı teknik motor referansı için [docs/MOTOR.md](docs/MOTOR.md), hızlı kod tarifleri için [docs/GUIDE.md](docs/GUIDE.md), V2 yol haritası için [docs/architecture/V2_GAME_ROADMAP.md](docs/architecture/V2_GAME_ROADMAP.md) dosyalarına bakın. Yeni bağımsız oyun açmak için: `python3 tools/new_game.py <oyun-adi> --out ~/Projects/<oyun-adi>`.
 
 Maganda Motoriçe (PMG) projesinden bağımsız, yeniden kullanılabilir altyapı olarak ayrıştırılmıştır. Bu motorla yapılan oyun: [Maganda Motoriçe](https://motoricem.org/).
 
