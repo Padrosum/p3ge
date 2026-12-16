@@ -131,6 +131,7 @@ uniform vec4 u_params;
 uniform vec4 u_post_params;
 uniform mat4 u_csm_vp0;
 uniform sampler2D u_shadow_tex;
+uniform sampler2D u_albedo_tex;
 uniform vec4 u_light_pos[8];
 uniform vec4 u_light_col[8];
 uniform vec4 u_base_color;
@@ -226,6 +227,10 @@ void main() {
     vec3 h = normalize(l + v);
 
     vec3 albedo = u_base_color.rgb;
+    vec4 tex_s = texture(u_albedo_tex, v_uv);
+    if (u_mat_params.w > 0.5) {
+        albedo *= pow(max(tex_s.rgb, vec3(0.0)), vec3(2.2));
+    }
     float roughness = clamp(u_mat_params.x, 0.045, 1.0);
     float metallic = clamp(u_mat_params.y, 0.0, 1.0);
     float clearcoat = clamp(u_emissive_cc.w, 0.0, 1.0);
@@ -529,6 +534,7 @@ pub struct WebGl2Backend {
     env_gl: GlMeshBuf,
     prim_gl: GlMeshBuf,
     asset_gls: Vec<Option<GlMeshBuf>>,
+    textures: Vec<WebGlTexture>,
     grass_vao: WebGlVertexArrayObject,
     grass_inst_vbo: WebGlBuffer,
     grass_clump_indices: i32,
@@ -552,6 +558,7 @@ pub struct WebGl2Backend {
     u_pbr_post: Option<WebGlUniformLocation>,
     u_pbr_csm0: Option<WebGlUniformLocation>,
     u_pbr_shadow_tex: Option<WebGlUniformLocation>,
+    u_pbr_albedo_tex: Option<WebGlUniformLocation>,
     u_pbr_light_pos: Option<WebGlUniformLocation>,
     u_pbr_light_col: Option<WebGlUniformLocation>,
     u_pbr_base: Option<WebGlUniformLocation>,
@@ -606,6 +613,7 @@ impl WebGl2Backend {
         let env_gl = create_gl_mesh(&gl, env_buf, Gl::STATIC_DRAW)?;
         let prim_gl = create_gl_mesh(&gl, prim_buf, Gl::STATIC_DRAW)?;
         let shadow = create_shadow_target(&gl, quality.shadow_resolution)?;
+        let white_tex = create_gl_rgba_texture(&gl, 1, 1, &[255, 255, 255, 255])?;
 
         // Instanced grass VAO + buffers
         let (clump_verts, clump_idx) = build_grass_clump_mesh(5);
@@ -679,6 +687,7 @@ impl WebGl2Backend {
         let u_pbr_post = gl.get_uniform_location(&pbr_prog, "u_post_params");
         let u_pbr_csm0 = gl.get_uniform_location(&pbr_prog, "u_csm_vp0");
         let u_pbr_shadow_tex = gl.get_uniform_location(&pbr_prog, "u_shadow_tex");
+        let u_pbr_albedo_tex = gl.get_uniform_location(&pbr_prog, "u_albedo_tex");
         let u_pbr_light_pos = gl.get_uniform_location(&pbr_prog, "u_light_pos");
         let u_pbr_light_col = gl.get_uniform_location(&pbr_prog, "u_light_col");
         let u_pbr_base = gl.get_uniform_location(&pbr_prog, "u_base_color");
@@ -731,6 +740,7 @@ impl WebGl2Backend {
             env_gl,
             prim_gl,
             asset_gls: vec![None],
+            textures: vec![white_tex],
             grass_vao,
             grass_inst_vbo,
             grass_clump_indices: clump_idx.len() as i32,
@@ -753,6 +763,7 @@ impl WebGl2Backend {
             u_pbr_post,
             u_pbr_csm0,
             u_pbr_shadow_tex,
+            u_pbr_albedo_tex,
             u_pbr_light_pos,
             u_pbr_light_col,
             u_pbr_base,
@@ -827,6 +838,21 @@ impl WebGl2Backend {
         }
         if let Ok(new_buf) = create_gl_mesh(&self.gl, buf, Gl::DYNAMIC_DRAW) {
             self.asset_gls[slot] = Some(new_buf);
+        }
+    }
+
+    pub fn upload_texture_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> usize {
+        let w = width.max(1);
+        let h = height.max(1);
+        let expected = (w as usize) * (h as usize) * 4;
+        if rgba.len() < expected {
+            return 0;
+        }
+        if let Ok(tex) = create_gl_rgba_texture(&self.gl, w, h, &rgba[..expected]) {
+            self.textures.push(tex);
+            self.textures.len() - 1
+        } else {
+            0
         }
     }
 
@@ -962,9 +988,11 @@ impl WebGl2Backend {
         gl.active_texture(Gl::TEXTURE0);
         gl.bind_texture(Gl::TEXTURE_2D, Some(&self.shadow.depth_tex));
         gl.uniform1i(self.u_pbr_shadow_tex.as_ref(), 0);
+        gl.uniform1i(self.u_pbr_albedo_tex.as_ref(), 1);
 
         bound_src = None;
         let mut bound_double: Option<bool> = None;
+        let mut bound_tex: Option<usize> = None;
         for (slot, item) in draws.iter().enumerate() {
             let Some(u) = uniform_slab.get(slot) else {
                 break;
@@ -980,6 +1008,16 @@ impl WebGl2Backend {
             if bound_src != Some(item.source) {
                 gl.bind_vertex_array(Some(vao));
                 bound_src = Some(item.source);
+            }
+            let tex_idx = if item.texture_slot < self.textures.len() {
+                item.texture_slot
+            } else {
+                0
+            };
+            if bound_tex != Some(tex_idx) {
+                gl.active_texture(Gl::TEXTURE1);
+                gl.bind_texture(Gl::TEXTURE_2D, Some(&self.textures[tex_idx]));
+                bound_tex = Some(tex_idx);
             }
             if bound_double != Some(item.double_sided) {
                 if item.double_sided {
@@ -1177,4 +1215,29 @@ fn link_program(gl: &Gl, vs_src: &str, fs_src: &str) -> Result<WebGlProgram, Str
         let log = gl.get_program_info_log(&prog).unwrap_or_default();
         Err(format!("program link error: {log}"))
     }
+}
+
+fn create_gl_rgba_texture(gl: &Gl, width: u32, height: u32, rgba: &[u8]) -> Result<WebGlTexture, String> {
+    let tex = gl
+        .create_texture()
+        .ok_or_else(|| String::from("create_texture failed"))?;
+    gl.bind_texture(Gl::TEXTURE_2D, Some(&tex));
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::REPEAT as i32);
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::REPEAT as i32);
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MIN_FILTER, Gl::LINEAR as i32);
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+    gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
+        Gl::TEXTURE_2D,
+        0,
+        Gl::RGBA as i32,
+        width as i32,
+        height as i32,
+        0,
+        Gl::RGBA,
+        Gl::UNSIGNED_BYTE,
+        Some(rgba),
+    )
+    .map_err(|e| format!("tex_image_2d failed: {e:?}"))?;
+    gl.bind_texture(Gl::TEXTURE_2D, None);
+    Ok(tex)
 }

@@ -106,6 +106,20 @@ impl DrawUniforms {
             _pad: [[0.0; 4]; 5],
         }
     }
+
+    pub fn with_albedo_texture(mut self, enabled: bool) -> Self {
+        self.mat_params[3] = if enabled { 1.0 } else { 0.0 };
+        self
+    }
+}
+
+/// Opaque handle to a GPU 2D RGBA texture inside [`SceneRenderer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureHandle(pub usize);
+
+impl TextureHandle {
+    /// Built-in 1×1 opaque white fallback texture (always slot `0`).
+    pub const WHITE: Self = Self(0);
 }
 
 /// Opaque handle to a registered dynamic GLB mesh asset inside [`SceneRenderer`].
@@ -151,6 +165,7 @@ pub struct DrawItem {
     pub index_count: u32,
     pub double_sided: bool,
     pub cast_shadow: bool,
+    pub texture_slot: usize,
 }
 
 /// Active GPU backend metadata reported by `RuntimeStatus`.
@@ -274,6 +289,7 @@ pub fn collect_visible_draws(
     frustum: &Frustum,
     env_prims: &[PackedPrimitive],
     asset_slots: &[Option<Vec<Vec<PackedPrimitive>>>],
+    asset_tex_maps: &[Vec<TextureHandle>],
     graph: Option<&SceneGraph>,
     prim_slices: Option<UnitPrimSlices>,
     extras: &RenderFrameExtras<'_>,
@@ -300,6 +316,7 @@ pub fn collect_visible_draws(
             index_count: prim.index_count,
             double_sided: prim.material.double_sided,
             cast_shadow,
+            texture_slot: 0,
         });
         slab.push(DrawUniforms::from_transform_and_material(
             Mat4::IDENTITY,
@@ -314,6 +331,7 @@ pub fn collect_visible_draws(
         let Some(Some(meshes)) = asset_slots.get(slot_idx) else {
             return;
         };
+        let tex_map = asset_tex_maps.get(slot_idx).map(Vec::as_slice).unwrap_or(&[]);
         for node in sg.nodes() {
             if !node.visible {
                 continue;
@@ -333,19 +351,29 @@ pub fn collect_visible_draws(
                     culled += 1;
                     continue;
                 }
+                let tex_slot = prim
+                    .material
+                    .base_color_texture
+                    .and_then(|ti| tex_map.get(ti).copied())
+                    .map(|h| h.0)
+                    .unwrap_or(0);
                 draws.push(DrawItem {
                     source: DrawSource::Asset(slot_idx),
                     index_offset: prim.index_offset,
                     index_count: prim.index_count,
                     double_sided: prim.material.double_sided,
                     cast_shadow: true,
+                    texture_slot: tex_slot,
                 });
-                slab.push(DrawUniforms::from_transform_and_material(
-                    node.world,
-                    &prim.material,
-                    prim.shader_mode,
-                    dirt,
-                ));
+                slab.push(
+                    DrawUniforms::from_transform_and_material(
+                        node.world,
+                        &prim.material,
+                        prim.shader_mode,
+                        dirt,
+                    )
+                    .with_albedo_texture(tex_slot != 0),
+                );
             }
         }
     };
@@ -382,6 +410,7 @@ pub fn collect_visible_draws(
                 index_count,
                 double_sided: false,
                 cast_shadow: true,
+                texture_slot: 0,
             });
             slab.push(DrawUniforms::from_transform_and_material(
                 ex.model,
@@ -414,6 +443,7 @@ pub fn collect_visible_draws(
                 index_count: slices.box_index_count,
                 double_sided: false,
                 cast_shadow: false,
+                texture_slot: 0,
             });
             slab.push(DrawUniforms::from_transform_and_material(model, &mat, 0.0, [0.0; 4]));
         }
@@ -437,6 +467,7 @@ pub fn collect_visible_draws(
                 index_count: slices.sphere_index_count,
                 double_sided: false,
                 cast_shadow: false,
+                texture_slot: 0,
             });
             slab.push(DrawUniforms::from_transform_and_material(model, &mat, 0.0, [0.0; 4]));
         }
@@ -458,6 +489,7 @@ pub struct SceneRenderer {
     env_prims: Vec<PackedPrimitive>,
     prim_slices: UnitPrimSlices,
     asset_slots: Vec<Option<Vec<Vec<PackedPrimitive>>>>,
+    asset_tex_maps: Vec<Vec<TextureHandle>>,
     draw_scratch: Vec<DrawItem>,
     slab_scratch: Vec<DrawUniforms>,
     quality: QualitySettings,
@@ -529,6 +561,7 @@ impl SceneRenderer {
             env_prims,
             prim_slices,
             asset_slots: vec![None],
+            asset_tex_maps: vec![Vec::new()],
             draw_scratch: Vec::with_capacity(256),
             slab_scratch: Vec::with_capacity(256),
             quality,
@@ -579,8 +612,14 @@ impl SceneRenderer {
         }
         if self.asset_slots.is_empty() {
             self.asset_slots.push(Some(packed.meshes));
+            self.asset_tex_maps.push(Vec::new());
         } else {
             self.asset_slots[0] = Some(packed.meshes);
+            if self.asset_tex_maps.is_empty() {
+                self.asset_tex_maps.push(Vec::new());
+            } else {
+                self.asset_tex_maps[0].clear();
+            }
         }
     }
 
@@ -595,6 +634,7 @@ impl SceneRenderer {
             .find_map(|(i, s)| if s.is_none() { Some(i) } else { None })
             .unwrap_or_else(|| {
                 self.asset_slots.push(None);
+                self.asset_tex_maps.push(Vec::new());
                 self.asset_slots.len() - 1
             });
         match &mut self.backend {
@@ -602,7 +642,28 @@ impl SceneRenderer {
             ActiveBackend::WebGl2(b) => b.upload_asset_slot(slot, &packed),
         }
         self.asset_slots[slot] = Some(packed.meshes);
+        if self.asset_tex_maps.len() <= slot {
+            self.asset_tex_maps.resize_with(slot + 1, Vec::new);
+        }
+        self.asset_tex_maps[slot].clear();
         MeshHandle(slot)
+    }
+
+    /// Uploads an RGBA8 2D texture to the GPU (zero external image-crate dependencies) and returns its [`TextureHandle`].
+    pub fn register_texture_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> TextureHandle {
+        let idx = match &mut self.backend {
+            ActiveBackend::WebGpu(b) => b.upload_texture_rgba(width, height, rgba),
+            ActiveBackend::WebGl2(b) => b.upload_texture_rgba(width, height, rgba),
+        };
+        TextureHandle(idx)
+    }
+
+    /// Binds a slice of uploaded [`TextureHandle`]s matching the image indices of a registered GLB asset.
+    pub fn set_asset_texture_map(&mut self, handle: MeshHandle, tex_map: Vec<TextureHandle>) {
+        if self.asset_tex_maps.len() <= handle.0 {
+            self.asset_tex_maps.resize_with(handle.0 + 1, Vec::new);
+        }
+        self.asset_tex_maps[handle.0] = tex_map;
     }
 
     /// Frees a previously registered GLB mesh handle from GPU memory.
@@ -611,6 +672,9 @@ impl SceneRenderer {
             return;
         }
         self.asset_slots[handle.0] = None;
+        if let Some(tm) = self.asset_tex_maps.get_mut(handle.0) {
+            tm.clear();
+        }
         match &mut self.backend {
             ActiveBackend::WebGpu(b) => b.remove_asset_slot(handle.0),
             ActiveBackend::WebGl2(b) => b.remove_asset_slot(handle.0),
@@ -715,6 +779,7 @@ impl SceneRenderer {
             &frustum,
             &self.env_prims,
             &self.asset_slots,
+            &self.asset_tex_maps,
             graph,
             Some(self.prim_slices),
             extras,
@@ -777,6 +842,7 @@ mod tests {
             &fr,
             &env.meshes[0],
             &[],
+            &[],
             None,
             None,
             &extras,
@@ -833,11 +899,26 @@ mod tests {
 
         let mut draws = Vec::new();
         let mut slab = Vec::new();
-        let _ = collect_visible_draws(&fr, &[], &slots, Some(&g1), None, &extras, &mut draws, &mut slab);
+        let _ = collect_visible_draws(&fr, &[], &slots, &[], Some(&g1), None, &extras, &mut draws, &mut slab);
         let slot0_draws = draws.iter().filter(|d| d.source == DrawSource::Asset(0)).count();
         let slot1_draws = draws.iter().filter(|d| d.source == DrawSource::Asset(1)).count();
         assert!(slot0_draws > 0, "expected primary GLB (slot 0) draws");
         assert!(slot1_draws > 0, "expected second registered GLB (slot 1) draws");
         assert_eq!(draws.len(), slab.len());
+
+        // Verify texture slot resolution when a material has base_color_texture
+        let mut tex_slots = slots;
+        if let Some(Some(meshes)) = tex_slots.get_mut(0) {
+            if let Some(first_prim) = meshes.iter_mut().flatten().next() {
+                first_prim.material.base_color_texture = Some(0);
+            }
+        }
+        let tex_maps = vec![vec![TextureHandle(3)], Vec::new()];
+        let _ = collect_visible_draws(&fr, &[], &tex_slots, &tex_maps, Some(&g1), None, &extras, &mut draws, &mut slab);
+        let textured_idx = draws
+            .iter()
+            .position(|d| d.texture_slot == 3)
+            .expect("expected draw item bound to TextureHandle(3)");
+        assert!((slab[textured_idx].mat_params[3] - 1.0).abs() < 1e-6);
     }
 }

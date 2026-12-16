@@ -55,6 +55,12 @@ var u_shadow_sampler: sampler_comparison;
 @group(1) @binding(0)
 var<uniform> u_draw: DrawUniforms;
 
+@group(2) @binding(0)
+var u_albedo_tex: texture_2d<f32>;
+
+@group(2) @binding(1)
+var u_albedo_sampler: sampler;
+
 struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -217,7 +223,9 @@ fn fs_pbr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
     let l = normalize(u_frame.sun_dir.xyz);
     let h = normalize(l + v);
 
-    var albedo = u_draw.base_color.rgb;
+    let tex_sample = textureSample(u_albedo_tex, u_albedo_sampler, in.uv);
+    let tex_linear = pow(max(tex_sample.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+    var albedo = u_draw.base_color.rgb * select(vec3<f32>(1.0), tex_linear, u_draw.mat_params.w > 0.5);
     var roughness = clamp(u_draw.mat_params.x, 0.045, 1.0);
     var metallic = clamp(u_draw.mat_params.y, 0.0, 1.0);
     var clearcoat = clamp(u_draw.emissive_clearcoat.w, 0.0, 1.0);

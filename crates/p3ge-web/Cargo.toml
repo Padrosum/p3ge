@@ -34,6 +34,9 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
     "console",
     "Document",
     "DomRect",
@@ -43,6 +46,8 @@ web-sys = { workspace = true, features = [
     "GamepadButton",
     "HtmlCanvasElement",
     "HtmlElement",
+    "ImageBitmap",
+    "ImageData",
     "KeyboardEvent",
     "Navigator",
     "Performance",

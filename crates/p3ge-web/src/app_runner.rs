@@ -426,3 +426,65 @@ where
 
     Ok(initial)
 }
+
+/// Decodes all embedded PNG/JPEG/WebP textures inside `glb` via browser `createImageBitmap`
+/// (zero external Rust image-decoding crates) and binds them to `handle` on `renderer`.
+pub async fn upload_glb_textures(
+    renderer: &mut SceneRenderer,
+    handle: p3ge_renderer::MeshHandle,
+    glb: &p3ge_assets::LoadedGlb,
+) -> usize {
+    if glb.textures.is_empty() {
+        return 0;
+    }
+    let Some(window) = web_sys::window() else {
+        return 0;
+    };
+    let Some(doc) = window.document() else {
+        return 0;
+    };
+    let mut handles = Vec::with_capacity(glb.textures.len());
+    let mut uploaded = 0usize;
+
+    for tex in &glb.textures {
+        let mut h = p3ge_renderer::TextureHandle::WHITE;
+        let arr = js_sys::Uint8Array::from(tex.bytes.as_slice());
+        let parts = js_sys::Array::of1(&arr.buffer());
+        let bag = web_sys::BlobPropertyBag::new();
+        bag.set_type(&tex.mime_type);
+        if let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &bag) {
+            if let Ok(promise) = window.create_image_bitmap_with_blob(&blob) {
+                if let Ok(val) = wasm_bindgen_futures::JsFuture::from(promise).await {
+                    if let Ok(bmp) = val.dyn_into::<web_sys::ImageBitmap>() {
+                        let w = bmp.width();
+                        let ht = bmp.height();
+                        if w > 0 && ht > 0 {
+                            if let Ok(el) = doc.create_element("canvas") {
+                                if let Ok(cvs) = el.dyn_into::<HtmlCanvasElement>() {
+                                    cvs.set_width(w);
+                                    cvs.set_height(ht);
+                                    if let Ok(Some(ctx_obj)) = cvs.get_context("2d") {
+                                        if let Ok(ctx2d) = ctx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>() {
+                                            if ctx2d.draw_image_with_image_bitmap(&bmp, 0.0, 0.0).is_ok() {
+                                                if let Ok(img_data) = ctx2d.get_image_data(0.0, 0.0, w as f64, ht as f64) {
+                                                    let raw = img_data.data();
+                                                    h = renderer.register_texture_rgba(w, ht, &raw.0);
+                                                    uploaded += 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        bmp.close();
+                    }
+                }
+            }
+        }
+        handles.push(h);
+    }
+
+    renderer.set_asset_texture_map(handle, handles);
+    uploaded
+}

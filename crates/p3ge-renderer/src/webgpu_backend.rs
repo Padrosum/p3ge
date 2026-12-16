@@ -64,6 +64,9 @@ pub struct WebGpuBackend {
     pbr_frame_bind_group: wgpu::BindGroup,
     draw_uniform_buf: wgpu::Buffer,
     draw_bind_group: wgpu::BindGroup,
+    tex_bgl: wgpu::BindGroupLayout,
+    albedo_sampler: wgpu::Sampler,
+    textures: Vec<wgpu::BindGroup>,
     post_bgl: wgpu::BindGroupLayout,
     shadow_sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
@@ -220,6 +223,15 @@ impl WebGpuBackend {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let albedo_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("p3ge-albedo-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         // Frame uniform buffer
         let frame_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -323,6 +335,30 @@ impl WebGpuBackend {
             }],
         });
 
+        // Per-material albedo texture BGL (@group(2): 0 = texture_2d, 1 = sampler)
+        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("p3ge-tex-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let white_tex_bg = create_rgba_texture_bg(&device, &queue, &tex_bgl, &albedo_sampler, 1, 1, &[255, 255, 255, 255]);
+
         // Post-process BGL (0: FrameUniforms, 1: hdr tex, 2: bloom tex, 3: linear sampler)
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("p3ge-post-bgl"),
@@ -381,7 +417,7 @@ impl WebGpuBackend {
         });
         let pbr_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("p3ge-pbr-layout"),
-            bind_group_layouts: &[Some(&pbr_frame_bgl), Some(&draw_bgl)],
+            bind_group_layouts: &[Some(&pbr_frame_bgl), Some(&draw_bgl), Some(&tex_bgl)],
             immediate_size: 0,
         });
         let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -491,6 +527,9 @@ impl WebGpuBackend {
             pbr_frame_bind_group,
             draw_uniform_buf,
             draw_bind_group,
+            tex_bgl,
+            albedo_sampler,
+            textures: vec![white_tex_bg],
             post_bgl,
             shadow_sampler,
             linear_sampler,
@@ -565,6 +604,26 @@ impl WebGpuBackend {
             self.asset_gpus.resize_with(slot + 1, || None);
         }
         self.asset_gpus[slot] = Some(upload_packed(&self.device, &self.queue, buf, "p3ge-asset"));
+    }
+
+    pub fn upload_texture_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> usize {
+        let w = width.max(1);
+        let h = height.max(1);
+        let expected = (w as usize) * (h as usize) * 4;
+        if rgba.len() < expected {
+            return 0;
+        }
+        let bg = create_rgba_texture_bg(
+            &self.device,
+            &self.queue,
+            &self.tex_bgl,
+            &self.albedo_sampler,
+            w,
+            h,
+            &rgba[..expected],
+        );
+        self.textures.push(bg);
+        self.textures.len() - 1
     }
 
     pub fn remove_asset_slot(&mut self, slot: usize) {
@@ -738,6 +797,7 @@ impl WebGpuBackend {
             // 1b. Frustum-culled PBR draws
             let mut bound_double: Option<bool> = None;
             let mut bound_src: Option<DrawSource> = None;
+            let mut bound_tex: Option<usize> = None;
             for (slot, item) in draws.iter().enumerate() {
                 let gpu_buf = match item.source {
                     DrawSource::Environment => &self.env_gpu,
@@ -755,6 +815,16 @@ impl WebGpuBackend {
                     });
                     pass.set_bind_group(0, &self.pbr_frame_bind_group, &[]);
                     bound_double = Some(item.double_sided);
+                    bound_tex = None;
+                }
+                let tex_idx = if item.texture_slot < self.textures.len() {
+                    item.texture_slot
+                } else {
+                    0
+                };
+                if bound_tex != Some(tex_idx) {
+                    pass.set_bind_group(2, &self.textures[tex_idx], &[]);
+                    bound_tex = Some(tex_idx);
                 }
                 if bound_src != Some(item.source) {
                     pass.set_vertex_buffer(0, gpu_buf.vertex_buffer.slice(..));
@@ -1404,4 +1474,61 @@ fn is_srgb_format(format: wgpu::TextureFormat) -> bool {
         format,
         wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
     )
+}
+
+fn create_rgba_texture_bg(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> wgpu::BindGroup {
+    let size = wgpu::Extent3d {
+        width: width.max(1),
+        height: height.max(1),
+        depth_or_array_layers: 1,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("p3ge-albedo-rgba"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * size.width),
+            rows_per_image: Some(size.height),
+        },
+        size,
+    );
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("p3ge-albedo-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }

@@ -28,7 +28,9 @@ pub mod prelude {
         RigidWorld, RiderRagdoll, SpatialHashGrid, TriggerEvent, TriggerVolume,
     };
     pub use p3ge_renderer::quality::QualityTier;
-    pub use p3ge_renderer::{ExtraDraw, ExtraShape, MeshHandle, RenderFrameExtras, SceneInstance, SceneViewState};
+    pub use p3ge_renderer::{
+        ExtraDraw, ExtraShape, MeshHandle, RenderFrameExtras, SceneInstance, SceneViewState, TextureHandle,
+    };
     #[cfg(target_arch = "wasm32")]
     pub use p3ge_renderer::SceneRenderer;
     pub use p3ge_scene::{

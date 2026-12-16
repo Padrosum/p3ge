@@ -59,6 +59,12 @@ pub struct MaterialAsset {
     pub double_sided: bool,
     pub alpha_mode: AlphaMode,
     pub base_color_texture: Option<usize>,
+    #[serde(default)]
+    pub normal_texture: Option<usize>,
+    #[serde(default)]
+    pub metallic_roughness_texture: Option<usize>,
+    #[serde(default)]
+    pub emissive_texture: Option<usize>,
 }
 
 impl Default for MaterialAsset {
@@ -73,6 +79,9 @@ impl Default for MaterialAsset {
             double_sided: false,
             alpha_mode: AlphaMode::Opaque,
             base_color_texture: None,
+            normal_texture: None,
+            metallic_roughness_texture: None,
+            emissive_texture: None,
         }
     }
 }
@@ -331,6 +340,11 @@ pub fn load_glb_bytes(name: impl Into<String>, bytes: &[u8]) -> Result<LoadedGlb
             double_sided: mat.double_sided(),
             alpha_mode,
             base_color_texture: pbr.base_color_texture().map(|t| t.texture().source().index()),
+            normal_texture: mat.normal_texture().map(|t| t.texture().source().index()),
+            metallic_roughness_texture: pbr
+                .metallic_roughness_texture()
+                .map(|t| t.texture().source().index()),
+            emissive_texture: mat.emissive_texture().map(|t| t.texture().source().index()),
         });
     }
 
