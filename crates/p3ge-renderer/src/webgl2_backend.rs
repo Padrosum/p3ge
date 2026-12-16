@@ -528,7 +528,7 @@ pub struct WebGl2Backend {
     shadow: GlShadowTarget,
     env_gl: GlMeshBuf,
     prim_gl: GlMeshBuf,
-    asset_gl: Option<GlMeshBuf>,
+    asset_gls: Vec<Option<GlMeshBuf>>,
     grass_vao: WebGlVertexArrayObject,
     grass_inst_vbo: WebGlBuffer,
     grass_clump_indices: i32,
@@ -730,7 +730,7 @@ impl WebGl2Backend {
             shadow,
             env_gl,
             prim_gl,
-            asset_gl: None,
+            asset_gls: vec![None],
             grass_vao,
             grass_inst_vbo,
             grass_clump_indices: clump_idx.len() as i32,
@@ -816,19 +816,32 @@ impl WebGl2Backend {
         }
     }
 
-    pub fn upload_asset(&mut self, buf: &PackedBuffer) {
-        if let Some(old) = self.asset_gl.take() {
+    pub fn upload_asset_slot(&mut self, slot: usize, buf: &PackedBuffer) {
+        if self.asset_gls.len() <= slot {
+            self.asset_gls.resize_with(slot + 1, || None);
+        }
+        if let Some(old) = self.asset_gls[slot].take() {
             self.gl.delete_vertex_array(Some(&old.vao));
             self.gl.delete_buffer(Some(&old.vbo));
             self.gl.delete_buffer(Some(&old.ibo));
         }
         if let Ok(new_buf) = create_gl_mesh(&self.gl, buf, Gl::DYNAMIC_DRAW) {
-            self.asset_gl = Some(new_buf);
+            self.asset_gls[slot] = Some(new_buf);
         }
     }
 
-    pub fn update_asset_vertices(&mut self, byte_offset: i32, verts: &[MeshVertex]) {
-        if let Some(asset) = &self.asset_gl {
+    pub fn remove_asset_slot(&mut self, slot: usize) {
+        if let Some(entry) = self.asset_gls.get_mut(slot) {
+            if let Some(old) = entry.take() {
+                self.gl.delete_vertex_array(Some(&old.vao));
+                self.gl.delete_buffer(Some(&old.vbo));
+                self.gl.delete_buffer(Some(&old.ibo));
+            }
+        }
+    }
+
+    pub fn update_asset_slot_vertices(&mut self, slot: usize, byte_offset: i32, verts: &[MeshVertex]) {
+        if let Some(Some(asset)) = self.asset_gls.get(slot) {
             self.gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&asset.vbo));
             self.gl.buffer_sub_data_with_i32_and_u8_array(
                 Gl::ARRAY_BUFFER,
@@ -884,7 +897,7 @@ impl WebGl2Backend {
             let vao = match item.source {
                 DrawSource::Environment => &self.env_gl.vao,
                 DrawSource::Primitives => &self.prim_gl.vao,
-                DrawSource::Asset => match &self.asset_gl {
+                DrawSource::Asset(idx) => match self.asset_gls.get(idx).and_then(|a| a.as_ref()) {
                     Some(a) => &a.vao,
                     None => continue,
                 },
@@ -959,7 +972,7 @@ impl WebGl2Backend {
             let vao = match item.source {
                 DrawSource::Environment => &self.env_gl.vao,
                 DrawSource::Primitives => &self.prim_gl.vao,
-                DrawSource::Asset => match &self.asset_gl {
+                DrawSource::Asset(idx) => match self.asset_gls.get(idx).and_then(|a| a.as_ref()) {
                     Some(a) => &a.vao,
                     None => continue,
                 },

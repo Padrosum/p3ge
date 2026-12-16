@@ -581,6 +581,7 @@ impl TrafficApp {
             vehicle_dirt: self.dirt.as_uniform(),
             grass_push: [vx, vy, vz, 1.8],
             speed_kmh: self.vehicle.kmh() as f32,
+            ..Default::default()
         };
         let render_stats = self.renderer.render_frame(&view, Some(&self.graph), &extras);
         self.metrics.record(frame_dt_sec, sim_ms);

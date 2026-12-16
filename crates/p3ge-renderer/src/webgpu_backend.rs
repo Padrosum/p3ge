@@ -87,7 +87,7 @@ pub struct WebGpuBackend {
     // Geometry buffers
     env_gpu: GpuMeshBuf,
     prim_gpu: GpuMeshBuf,
-    asset_gpu: Option<GpuMeshBuf>,
+    asset_gpus: Vec<Option<GpuMeshBuf>>,
     grass_clump_vbo: wgpu::Buffer,
     grass_clump_ibo: wgpu::Buffer,
     grass_clump_indices: u32,
@@ -508,7 +508,7 @@ impl WebGpuBackend {
             composite_pipeline,
             env_gpu,
             prim_gpu,
-            asset_gpu: None,
+            asset_gpus: vec![None],
             grass_clump_vbo,
             grass_clump_ibo,
             grass_clump_indices: clump_idx.len() as u32,
@@ -560,12 +560,21 @@ impl WebGpuBackend {
         self.env_gpu = upload_packed(&self.device, &self.queue, buf, "p3ge-env");
     }
 
-    pub fn upload_asset(&mut self, buf: &PackedBuffer) {
-        self.asset_gpu = Some(upload_packed(&self.device, &self.queue, buf, "p3ge-asset"));
+    pub fn upload_asset_slot(&mut self, slot: usize, buf: &PackedBuffer) {
+        if self.asset_gpus.len() <= slot {
+            self.asset_gpus.resize_with(slot + 1, || None);
+        }
+        self.asset_gpus[slot] = Some(upload_packed(&self.device, &self.queue, buf, "p3ge-asset"));
     }
 
-    pub fn update_asset_vertices(&mut self, byte_offset: u64, verts: &[MeshVertex]) {
-        if let Some(asset) = &self.asset_gpu {
+    pub fn remove_asset_slot(&mut self, slot: usize) {
+        if let Some(entry) = self.asset_gpus.get_mut(slot) {
+            *entry = None;
+        }
+    }
+
+    pub fn update_asset_slot_vertices(&mut self, slot: usize, byte_offset: u64, verts: &[MeshVertex]) {
+        if let Some(Some(asset)) = self.asset_gpus.get(slot) {
             self.queue
                 .write_buffer(&asset.vertex_buffer, byte_offset, bytemuck::cast_slice(verts));
         }
@@ -669,7 +678,7 @@ impl WebGpuBackend {
                 let gpu_buf = match item.source {
                     DrawSource::Environment => &self.env_gpu,
                     DrawSource::Primitives => &self.prim_gpu,
-                    DrawSource::Asset => match &self.asset_gpu {
+                    DrawSource::Asset(idx) => match self.asset_gpus.get(idx).and_then(|b| b.as_ref()) {
                         Some(b) => b,
                         None => continue,
                     },
@@ -733,7 +742,7 @@ impl WebGpuBackend {
                 let gpu_buf = match item.source {
                     DrawSource::Environment => &self.env_gpu,
                     DrawSource::Primitives => &self.prim_gpu,
-                    DrawSource::Asset => match &self.asset_gpu {
+                    DrawSource::Asset(idx) => match self.asset_gpus.get(idx).and_then(|b| b.as_ref()) {
                         Some(b) => b,
                         None => continue,
                     },

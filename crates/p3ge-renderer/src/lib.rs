@@ -108,10 +108,22 @@ impl DrawUniforms {
     }
 }
 
+/// Opaque handle to a registered dynamic GLB mesh asset inside [`SceneRenderer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MeshHandle(pub usize);
+
+/// One dynamic GLB scene instance drawn with its own [`SceneGraph`] and dirt state.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneInstance<'a> {
+    pub handle: MeshHandle,
+    pub graph: &'a SceneGraph,
+    pub dirt: [f32; 4],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawSource {
     Environment,
-    Asset,
+    Asset(usize),
     Primitives,
 }
 
@@ -157,9 +169,10 @@ pub struct RenderStats {
     pub triangles: u32,
 }
 
-/// Optional Phase 5 per-frame environment & FX inputs.
+/// Optional Phase 5+ per-frame environment, multi-GLB instances & FX inputs.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderFrameExtras<'a> {
+    pub instances: &'a [SceneInstance<'a>],
     pub extra_draws: &'a [ExtraDraw],
     pub point_lights: &'a [GpuPointLight],
     pub soft_particles: &'a [ParticleInstance],
@@ -174,6 +187,7 @@ pub struct RenderFrameExtras<'a> {
 impl<'a> Default for RenderFrameExtras<'a> {
     fn default() -> Self {
         Self {
+            instances: &[],
             extra_draws: &[],
             point_lights: &[],
             soft_particles: &[],
@@ -254,12 +268,12 @@ impl SceneViewState {
     }
 }
 
-/// Builds the frustum-culled draw list & packed uniform slab for environment + GLB scene graph + dynamic extras.
+/// Builds the frustum-culled draw list & packed uniform slab for environment + multi-GLB scene graphs + dynamic extras.
 #[allow(clippy::too_many_arguments)]
 pub fn collect_visible_draws(
     frustum: &Frustum,
     env_prims: &[PackedPrimitive],
-    asset_meshes: Option<&[Vec<PackedPrimitive>]>,
+    asset_slots: &[Option<Vec<Vec<PackedPrimitive>>>],
     graph: Option<&SceneGraph>,
     prim_slices: Option<UnitPrimSlices>,
     extras: &RenderFrameExtras<'_>,
@@ -295,8 +309,11 @@ pub fn collect_visible_draws(
         ));
     }
 
-    // 2. Dynamic GLB scene graph draws (receives native vehicle dirt)
-    if let (Some(meshes), Some(sg)) = (asset_meshes, graph) {
+    // Helper to append one SceneGraph bound to a registered asset slot.
+    let mut append_graph = |slot_idx: usize, sg: &SceneGraph, dirt: [f32; 4]| {
+        let Some(Some(meshes)) = asset_slots.get(slot_idx) else {
+            return;
+        };
         for node in sg.nodes() {
             if !node.visible {
                 continue;
@@ -317,7 +334,7 @@ pub fn collect_visible_draws(
                     continue;
                 }
                 draws.push(DrawItem {
-                    source: DrawSource::Asset,
+                    source: DrawSource::Asset(slot_idx),
                     index_offset: prim.index_offset,
                     index_count: prim.index_count,
                     double_sided: prim.material.double_sided,
@@ -327,10 +344,20 @@ pub fn collect_visible_draws(
                     node.world,
                     &prim.material,
                     prim.shader_mode,
-                    extras.vehicle_dirt,
+                    dirt,
                 ));
             }
         }
+    };
+
+    // 2a. Legacy primary GLB scene graph (slot 0)
+    if let Some(sg) = graph {
+        append_graph(0, sg, extras.vehicle_dirt);
+    }
+
+    // 2b. Additional multi-GLB dynamic instances (Faz T3)
+    for inst in extras.instances {
+        append_graph(inst.handle.0, inst.graph, inst.dirt);
     }
 
     // 3. Dynamic procedural primitives (articulated Body mannequins, ragdolls, physics debug, skids & gore splats)
@@ -430,7 +457,7 @@ pub struct SceneRenderer {
     backend: ActiveBackend,
     env_prims: Vec<PackedPrimitive>,
     prim_slices: UnitPrimSlices,
-    asset_meshes: Option<Vec<Vec<PackedPrimitive>>>,
+    asset_slots: Vec<Option<Vec<Vec<PackedPrimitive>>>>,
     draw_scratch: Vec<DrawItem>,
     slab_scratch: Vec<DrawUniforms>,
     quality: QualitySettings,
@@ -501,7 +528,7 @@ impl SceneRenderer {
             backend,
             env_prims,
             prim_slices,
-            asset_meshes: None,
+            asset_slots: vec![None],
             draw_scratch: Vec::with_capacity(256),
             slab_scratch: Vec::with_capacity(256),
             quality,
@@ -543,26 +570,80 @@ impl SceneRenderer {
         self.env_prims = env_buf.meshes.into_iter().next().unwrap_or_default();
     }
 
-    /// Uploads a parsed GLB asset to the GPU, replacing any previously loaded asset.
+    /// Uploads a parsed GLB asset into the legacy primary slot (`MeshHandle(0)`), replacing any previous primary asset.
     pub fn set_glb(&mut self, asset: &p3ge_assets::LoadedGlb) {
         let packed = scene_mesh::pack_glb_meshes(asset);
         match &mut self.backend {
-            ActiveBackend::WebGpu(b) => b.upload_asset(&packed),
-            ActiveBackend::WebGl2(b) => b.upload_asset(&packed),
+            ActiveBackend::WebGpu(b) => b.upload_asset_slot(0, &packed),
+            ActiveBackend::WebGl2(b) => b.upload_asset_slot(0, &packed),
         }
-        self.asset_meshes = Some(packed.meshes);
+        if self.asset_slots.is_empty() {
+            self.asset_slots.push(Some(packed.meshes));
+        } else {
+            self.asset_slots[0] = Some(packed.meshes);
+        }
     }
 
-    /// Updates deformed vertices (e.g., CPU-skinned rider or dented car body) directly in the GPU asset VBO.
+    /// Registers a dynamic GLB asset into the multi-asset GPU registry and returns its [`MeshHandle`].
+    pub fn register_glb(&mut self, asset: &p3ge_assets::LoadedGlb) -> MeshHandle {
+        let packed = scene_mesh::pack_glb_meshes(asset);
+        let slot = self
+            .asset_slots
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(i, s)| if s.is_none() { Some(i) } else { None })
+            .unwrap_or_else(|| {
+                self.asset_slots.push(None);
+                self.asset_slots.len() - 1
+            });
+        match &mut self.backend {
+            ActiveBackend::WebGpu(b) => b.upload_asset_slot(slot, &packed),
+            ActiveBackend::WebGl2(b) => b.upload_asset_slot(slot, &packed),
+        }
+        self.asset_slots[slot] = Some(packed.meshes);
+        MeshHandle(slot)
+    }
+
+    /// Frees a previously registered GLB mesh handle from GPU memory.
+    pub fn unregister_glb(&mut self, handle: MeshHandle) {
+        if handle.0 == 0 || handle.0 >= self.asset_slots.len() {
+            return;
+        }
+        self.asset_slots[handle.0] = None;
+        match &mut self.backend {
+            ActiveBackend::WebGpu(b) => b.remove_asset_slot(handle.0),
+            ActiveBackend::WebGl2(b) => b.remove_asset_slot(handle.0),
+        }
+    }
+
+    /// Number of currently occupied dynamic GLB slots (including legacy slot 0 if loaded).
+    pub fn registered_mesh_count(&self) -> usize {
+        self.asset_slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Updates deformed vertices (e.g., CPU-skinned rider or dented car body) in the legacy primary slot (`MeshHandle(0)`).
     pub fn update_asset_primitive_vertices(
         &mut self,
         mesh_index: usize,
         prim_index: usize,
         verts: &[MeshVertex],
     ) {
+        self.update_registered_primitive_vertices(MeshHandle(0), mesh_index, prim_index, verts);
+    }
+
+    /// Updates deformed vertices for any registered dynamic GLB slot directly in its GPU VBO.
+    pub fn update_registered_primitive_vertices(
+        &mut self,
+        handle: MeshHandle,
+        mesh_index: usize,
+        prim_index: usize,
+        verts: &[MeshVertex],
+    ) {
         let Some(prim) = self
-            .asset_meshes
-            .as_ref()
+            .asset_slots
+            .get(handle.0)
+            .and_then(|s| s.as_ref())
             .and_then(|m| m.get(mesh_index))
             .and_then(|ps| ps.get(prim_index))
         else {
@@ -573,8 +654,8 @@ impl SceneRenderer {
         }
         let byte_offset = (prim.vertex_offset as usize) * core::mem::size_of::<MeshVertex>();
         match &mut self.backend {
-            ActiveBackend::WebGpu(b) => b.update_asset_vertices(byte_offset as u64, verts),
-            ActiveBackend::WebGl2(b) => b.update_asset_vertices(byte_offset as i32, verts),
+            ActiveBackend::WebGpu(b) => b.update_asset_slot_vertices(handle.0, byte_offset as u64, verts),
+            ActiveBackend::WebGl2(b) => b.update_asset_slot_vertices(handle.0, byte_offset as i32, verts),
         }
     }
 
@@ -633,7 +714,7 @@ impl SceneRenderer {
         let culled = collect_visible_draws(
             &frustum,
             &self.env_prims,
-            self.asset_meshes.as_deref(),
+            &self.asset_slots,
             graph,
             Some(self.prim_slices),
             extras,
@@ -695,7 +776,7 @@ mod tests {
         let culled = collect_visible_draws(
             &fr,
             &env.meshes[0],
-            None,
+            &[],
             None,
             None,
             &extras,
@@ -705,5 +786,58 @@ mod tests {
         assert!(!draws.is_empty());
         assert_eq!(draws.len(), slab.len());
         assert!(culled > 0, "expected some behind-camera environment primitives to be culled");
+    }
+
+    #[test]
+    fn collect_visible_draws_handles_multiple_registered_glb_instances() {
+        let mut p1 = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p1.push("../../examples/drive/assets/chopper.glb");
+        let glb1 = p3ge_assets::load_glb_bytes("chopper.glb", &std::fs::read(&p1).unwrap()).unwrap();
+        let mut p2 = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p2.push("../../examples/drive/assets/atv.glb");
+        let glb2 = p3ge_assets::load_glb_bytes("atv.glb", &std::fs::read(&p2).unwrap()).unwrap();
+
+        let slots = vec![
+            Some(scene_mesh::pack_glb_meshes(&glb1).meshes),
+            Some(scene_mesh::pack_glb_meshes(&glb2).meshes),
+        ];
+        let mut g1 = SceneGraph::from_glb(&glb1);
+        g1.update_world_transforms();
+        let mut g2 = SceneGraph::from_glb(&glb2);
+        if let Some(root) = g2.find_by_name("Body").or_else(|| if !g2.nodes().is_empty() { Some(p3ge_scene::NodeId(0)) } else { None }) {
+            if let Some(n) = g2.get_mut(root) {
+                n.local.translation = Vec3::new(2.5, 0.0, 0.0);
+            }
+        }
+        g2.update_world_transforms();
+
+        let view = SceneViewState {
+            eye: Vec3::new(1.5, 2.5, 9.0),
+            target: Vec3::new(1.0, 0.8, 0.0),
+            fov_y_rad: 55.0_f32.to_radians(),
+            aspect: 16.0 / 9.0,
+            time_sec: 0.0,
+        };
+        let q = QualityTier::High.settings();
+        let insts = [SceneInstance {
+            handle: MeshHandle(1),
+            graph: &g2,
+            dirt: [0.2, 0.0, 0.1, 0.0],
+        }];
+        let extras = RenderFrameExtras {
+            instances: &insts,
+            ..Default::default()
+        };
+        let (_u, vp) = view.build_frame_uniforms(true, false, &q, &extras);
+        let fr = Frustum::from_view_proj(vp, true);
+
+        let mut draws = Vec::new();
+        let mut slab = Vec::new();
+        let _ = collect_visible_draws(&fr, &[], &slots, Some(&g1), None, &extras, &mut draws, &mut slab);
+        let slot0_draws = draws.iter().filter(|d| d.source == DrawSource::Asset(0)).count();
+        let slot1_draws = draws.iter().filter(|d| d.source == DrawSource::Asset(1)).count();
+        assert!(slot0_draws > 0, "expected primary GLB (slot 0) draws");
+        assert!(slot1_draws > 0, "expected second registered GLB (slot 1) draws");
+        assert_eq!(draws.len(), slab.len());
     }
 }
