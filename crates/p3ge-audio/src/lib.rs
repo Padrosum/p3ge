@@ -1,11 +1,93 @@
-//! P3GE Phase 6 Audio Subsystem (`p3ge-audio`):
+//! P3GE Audio Subsystem (`p3ge-audio`):
 //! - [`EngineSound`]: Harmonic WebAudio engine synthesizer driven by RPM, throttle, and vehicle type
 //! - [`SfxPlayer`]: Procedural horn, crash impact, gear shift, and hit SFX
+//! - Sample playback (`register_pcm_mono` / `decode_audio_bytes`) & 3D spatial `PannerNode` audio (Faz T6)
 //! - [`Radio`]: FM station cycler (`Rock FM`, `Soft FM`, `Gece FM`, `Off`) with custom station lists
 //! - [`Voice`]: Web Speech API TTS wrapper with safe no-op fallback
 
+use std::collections::BTreeMap;
+
 #[cfg(target_arch = "wasm32")]
-use web_sys::{AudioContext, BiquadFilterNode, BiquadFilterType, GainNode, OscillatorNode, OscillatorType};
+use wasm_bindgen::JsCast;
+#[cfg(target_arch = "wasm32")]
+use web_sys::{
+    AudioBuffer, AudioContext, BiquadFilterNode, BiquadFilterType, DistanceModelType, GainNode,
+    OscillatorNode, OscillatorType, PanningModelType,
+};
+
+/// 3D world pose of the audio listener (typically matching the active camera).
+#[derive(Debug, Clone, Copy)]
+pub struct ListenerPose {
+    pub pos: [f32; 3],
+    pub forward: [f32; 3],
+    pub up: [f32; 3],
+}
+
+impl Default for ListenerPose {
+    fn default() -> Self {
+        Self {
+            pos: [0.0, 0.0, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            up: [0.0, 1.0, 0.0],
+        }
+    }
+}
+
+/// 3D positional playback configuration for [`AudioEngine::play_sample_at`].
+#[derive(Debug, Clone, Copy)]
+pub struct SpatialParams {
+    pub pos: [f32; 3],
+    pub ref_distance: f32,
+    pub max_distance: f32,
+    pub rolloff: f32,
+    pub volume: f32,
+    pub pitch: f32,
+    pub looped: bool,
+}
+
+impl Default for SpatialParams {
+    fn default() -> Self {
+        Self {
+            pos: [0.0, 0.0, 0.0],
+            ref_distance: 2.0,
+            max_distance: 60.0,
+            rolloff: 1.0,
+            volume: 1.0,
+            pitch: 1.0,
+            looped: false,
+        }
+    }
+}
+
+/// Inverse-distance spatial attenuation curve matching WebAudio's `DistanceModelType::Inverse`.
+pub fn compute_spatial_attenuation(
+    listener_pos: [f32; 3],
+    source_pos: [f32; 3],
+    ref_distance: f32,
+    max_distance: f32,
+    rolloff: f32,
+) -> f32 {
+    let dx = source_pos[0] - listener_pos[0];
+    let dy = source_pos[1] - listener_pos[1];
+    let dz = source_pos[2] - listener_pos[2];
+    let d = (dx * dx + dy * dy + dz * dz).sqrt();
+    let ref_d = ref_distance.max(0.01);
+    let max_d = max_distance.max(ref_d);
+    if d >= max_d {
+        return 0.0;
+    }
+    let clamped = d.max(ref_d);
+    let denom = ref_d + rolloff.max(0.0) * (clamped - ref_d);
+    (ref_d / denom.max(1e-4)).clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Clone)]
+struct SampleMeta {
+    #[allow(dead_code)]
+    sample_rate: u32,
+    #[allow(dead_code)]
+    frame_count: usize,
+}
 
 /// Computed synthesis parameters for one frame of engine audio (testable on host & wasm32).
 #[derive(Debug, Clone, Copy, Default)]
@@ -95,6 +177,9 @@ pub struct AudioEngine {
     pub radio: Radio,
     pub sfx_count: u32,
     pub last_spoken: Option<String>,
+    pub listener: ListenerPose,
+    pub last_spatial_gain: f32,
+    samples_meta: BTreeMap<String, SampleMeta>,
     #[cfg(target_arch = "wasm32")]
     ctx: Option<AudioContext>,
     #[cfg(target_arch = "wasm32")]
@@ -105,6 +190,8 @@ pub struct AudioEngine {
     filter: Option<BiquadFilterNode>,
     #[cfg(target_arch = "wasm32")]
     engine_gain: Option<GainNode>,
+    #[cfg(target_arch = "wasm32")]
+    buffers: BTreeMap<String, AudioBuffer>,
 }
 
 impl Default for AudioEngine {
@@ -121,6 +208,9 @@ impl AudioEngine {
             radio: Radio::default(),
             sfx_count: 0,
             last_spoken: None,
+            listener: ListenerPose::default(),
+            last_spatial_gain: 0.0,
+            samples_meta: BTreeMap::new(),
             #[cfg(target_arch = "wasm32")]
             ctx: None,
             #[cfg(target_arch = "wasm32")]
@@ -131,7 +221,162 @@ impl AudioEngine {
             filter: None,
             #[cfg(target_arch = "wasm32")]
             engine_gain: None,
+            #[cfg(target_arch = "wasm32")]
+            buffers: BTreeMap::new(),
         }
+    }
+
+    pub fn sample_count(&self) -> usize {
+        self.samples_meta.len()
+    }
+
+    pub fn has_sample(&self, name: &str) -> bool {
+        self.samples_meta.contains_key(name)
+    }
+
+    /// Registers a mono `f32` PCM buffer directly (useful for procedural clips & deterministic tests).
+    pub fn register_pcm_mono(&mut self, name: &str, sample_rate: u32, samples: &[f32]) -> bool {
+        if samples.is_empty() || sample_rate == 0 {
+            return false;
+        }
+        self.samples_meta.insert(
+            name.to_string(),
+            SampleMeta {
+                sample_rate,
+                frame_count: samples.len(),
+            },
+        );
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(ctx) = &self.ctx {
+                if let Ok(buf) = ctx.create_buffer(1, samples.len() as u32, sample_rate as f32) {
+                    let _ = buf.copy_to_channel(samples, 0);
+                    self.buffers.insert(name.to_string(), buf);
+                }
+            }
+        }
+        true
+    }
+
+    /// Decodes browser-supported audio bytes (`.ogg`, `.wav`, `.mp3`) via WebAudio `decodeAudioData`.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn decode_audio_bytes(&mut self, name: &str, encoded: &[u8]) -> Result<(), String> {
+        self.unlock();
+        let ctx = self
+            .ctx
+            .as_ref()
+            .ok_or_else(|| String::from("AudioContext unavailable"))?;
+        let arr = js_sys::Uint8Array::from(encoded);
+        let ab = arr.buffer();
+        let promise = ctx
+            .decode_audio_data(&ab)
+            .map_err(|e| format!("decode_audio_data failed: {e:?}"))?;
+        let val = wasm_bindgen_futures::JsFuture::from(promise)
+            .await
+            .map_err(|e| format!("audio decode rejected: {e:?}"))?;
+        let buf = val
+            .dyn_into::<AudioBuffer>()
+            .map_err(|_| String::from("decoded value is not AudioBuffer"))?;
+        self.samples_meta.insert(
+            name.to_string(),
+            SampleMeta {
+                sample_rate: buf.sample_rate() as u32,
+                frame_count: buf.length() as usize,
+            },
+        );
+        self.buffers.insert(name.to_string(), buf);
+        Ok(())
+    }
+
+    /// Updates the 3D audio listener position & orientation (call each frame from active camera).
+    pub fn set_listener(&mut self, pose: ListenerPose) {
+        self.listener = pose;
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(ctx) = &self.ctx {
+                let l = ctx.listener();
+                l.set_position(pose.pos[0] as f64, pose.pos[1] as f64, pose.pos[2] as f64);
+                l.set_orientation(
+                    pose.forward[0] as f64,
+                    pose.forward[1] as f64,
+                    pose.forward[2] as f64,
+                    pose.up[0] as f64,
+                    pose.up[1] as f64,
+                    pose.up[2] as f64,
+                );
+            }
+        }
+    }
+
+    /// Plays a registered sample non-spatially (UI, 2D SFX, music).
+    pub fn play_sample(&mut self, name: &str, volume: f32, pitch: f32, looped: bool) -> bool {
+        if !self.samples_meta.contains_key(name) {
+            return false;
+        }
+        self.sfx_count += 1;
+        #[cfg(target_arch = "wasm32")]
+        {
+            if !self.muted {
+                if let (Some(ctx), Some(buf)) = (&self.ctx, self.buffers.get(name)) {
+                    if let (Ok(src), Ok(gn)) = (ctx.create_buffer_source(), ctx.create_gain()) {
+                        src.set_buffer(Some(buf));
+                        src.set_loop(looped);
+                        src.playback_rate().set_value(pitch.clamp(0.25, 4.0));
+                        gn.gain().set_value(volume.clamp(0.0, 2.0));
+                        let _ = src.connect_with_audio_node(&gn);
+                        let _ = gn.connect_with_audio_node(&ctx.destination());
+                        let _ = src.start();
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (volume, pitch, looped);
+        true
+    }
+
+    /// Plays a registered sample positioned in 3D world space using WebAudio `PannerNode`.
+    pub fn play_sample_at(&mut self, name: &str, params: SpatialParams) -> bool {
+        if !self.samples_meta.contains_key(name) {
+            return false;
+        }
+        self.sfx_count += 1;
+        let att = compute_spatial_attenuation(
+            self.listener.pos,
+            params.pos,
+            params.ref_distance,
+            params.max_distance,
+            params.rolloff,
+        );
+        self.last_spatial_gain = (att * params.volume).clamp(0.0, 2.0);
+        #[cfg(target_arch = "wasm32")]
+        {
+            if !self.muted {
+                if let (Some(ctx), Some(buf)) = (&self.ctx, self.buffers.get(name)) {
+                    if let (Ok(src), Ok(panner), Ok(gn)) = (
+                        ctx.create_buffer_source(),
+                        ctx.create_panner(),
+                        ctx.create_gain(),
+                    ) {
+                        src.set_buffer(Some(buf));
+                        src.set_loop(params.looped);
+                        src.playback_rate().set_value(params.pitch.clamp(0.25, 4.0));
+                        panner.set_panning_model(PanningModelType::Hrtf);
+                        panner.set_distance_model(DistanceModelType::Inverse);
+                        panner.set_ref_distance(params.ref_distance.max(0.01) as f64);
+                        panner.set_max_distance(params.max_distance.max(1.0) as f64);
+                        panner.set_rolloff_factor(params.rolloff.max(0.0) as f64);
+                        panner.set_position(params.pos[0] as f64, params.pos[1] as f64, params.pos[2] as f64);
+                        gn.gain().set_value(params.volume.clamp(0.0, 2.0));
+                        let _ = src.connect_with_audio_node(&panner);
+                        let _ = panner.connect_with_audio_node(&gn);
+                        let _ = gn.connect_with_audio_node(&ctx.destination());
+                        let _ = src.start();
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Lazily initializes WebAudio `AudioContext` on first user gesture (no-op on host).
@@ -298,5 +543,46 @@ mod tests {
         au.speak("Yol açık", "tr-TR");
         assert_eq!(au.sfx_count, 2);
         assert_eq!(au.last_spoken.as_deref(), Some("Yol açık"));
+    }
+
+    #[test]
+    fn sound_bank_and_3d_spatial_attenuation_work() {
+        let mut au = AudioEngine::new();
+        assert!(au.register_pcm_mono("ping", 44100, &[0.0, 0.5, -0.5, 0.0]));
+        assert_eq!(au.sample_count(), 1);
+        assert!(au.has_sample("ping"));
+        assert!(!au.play_sample("missing", 1.0, 1.0, false));
+        assert!(au.play_sample("ping", 0.8, 1.0, false));
+
+        au.set_listener(ListenerPose {
+            pos: [0.0, 1.6, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            up: [0.0, 1.0, 0.0],
+        });
+        assert!(au.play_sample_at(
+            "ping",
+            SpatialParams {
+                pos: [0.0, 1.6, -2.0],
+                ref_distance: 2.0,
+                max_distance: 50.0,
+                rolloff: 1.0,
+                volume: 1.0,
+                ..Default::default()
+            },
+        ));
+        let near_gain = au.last_spatial_gain;
+        assert!(au.play_sample_at(
+            "ping",
+            SpatialParams {
+                pos: [0.0, 1.6, -20.0],
+                ref_distance: 2.0,
+                max_distance: 50.0,
+                rolloff: 1.0,
+                volume: 1.0,
+                ..Default::default()
+            },
+        ));
+        let far_gain = au.last_spatial_gain;
+        assert!(near_gain > 0.95 && far_gain < 0.2 && far_gain > 0.0);
     }
 }

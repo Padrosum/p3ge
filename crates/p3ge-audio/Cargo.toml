@@ -5,20 +5,29 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Procedural WebAudio engine sound, SFX, FM radio, and Web Speech TTS for P3GE"
+description = "Procedural WebAudio engine sound, sample bank, 3D spatial audio, SFX, FM radio, and Web Speech TTS for P3GE"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
 wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
+    "AudioBuffer",
+    "AudioBufferSourceNode",
     "AudioContext",
     "AudioDestinationNode",
+    "AudioListener",
     "AudioNode",
     "AudioParam",
+    "BaseAudioContext",
     "BiquadFilterNode",
     "BiquadFilterType",
+    "DistanceModelType",
     "GainNode",
     "OscillatorNode",
     "OscillatorType",
+    "PannerNode",
+    "PanningModelType",
     "SpeechSynthesis",
     "SpeechSynthesisUtterance",
     "Window",

@@ -21,6 +21,7 @@ pub use p3ge_web as web;
 pub mod prelude {
     pub use p3ge_animation::{AnimationStateMachine, CpuSkinner, CutscenePlayer, RiderAnimator, SpringVec3};
     pub use p3ge_assets::{load_glb_bytes, LoadedGlb};
+    pub use p3ge_audio::{AudioEngine, ListenerPose, SpatialParams};
     pub use p3ge_core::{ActionMap, FixedTimestep, FrameMetrics, InputState, Mulberry32, RuntimeStatus, ENGINE_VERSION};
     pub use p3ge_math::{Mat4, Quat, Vec3};
     pub use p3ge_physics::{
